@@ -35,26 +35,10 @@ pub struct Player {
 
 impl Player {
     pub fn start(home: &Path, request: serde_json::Value) -> io::Result<Self> {
-        let gugu = home.join("tools/gugu");
-        let venv = gugu.join("venv/Scripts/python.exe");
-        let python = if venv.is_file() {
-            venv
-        } else {
-            "python.exe".into()
-        };
-        let mut command = hidden(python);
+        let mut command = hidden(std::env::current_exe()?);
         command
-            .args([
-                "-u",
-                "-c",
-                concat!(
-                    include_str!("../engine/network.py"),
-                    "\n",
-                    include_str!("../engine/player.py")
-                ),
-            ])
-            .env("PYTHONIOENCODING", "utf-8")
-            .env("PYTHONPATH", gugu)
+            .arg("--audio-worker")
+            .env("VI_RADIO_HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -127,5 +111,5 @@ pub fn request(
 }
 
 pub fn local_request(t: &LocalTrack, volume: u8) -> serde_json::Value {
-    json!({"local":t.path,"volume":volume,"epoch_ms":0,"tracks":[{"cues":[Cue{at_ms:0,title:t.title.clone(),artist:t.artist.clone()}]}]})
+    json!({"local":t.path,"volume":volume,"epoch_ms":0,"tracks":[{"id":"","duration_ms":0,"cues":[Cue{at_ms:0,title:t.title.clone(),artist:t.artist.clone()}]}]})
 }

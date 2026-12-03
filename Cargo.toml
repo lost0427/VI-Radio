@@ -2,15 +2,32 @@
 name = "vi-radio"
 version = "0.1.0"
 edition = "2024"
+default-run = "vi-radio"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:gpui-kit", "dep:raw-window-handle", "dep:image", "dep:async-channel"]
+
+[[bin]]
+name = "vi-radio"
+path = "src/main.rs"
+required-features = ["desktop"]
 
 [dependencies]
-gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre"] }
-raw-window-handle = "0.6"
+gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre"], optional = true }
+raw-window-handle = { version = "0.6", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Power", "Win32_Security", "Win32_Security_Credentials"] }
-async-channel = "2"
+async-channel = { version = "2", optional = true }
+url = "2"
+sha2 = "0.10"
+semver = "1"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_System_Diagnostics_Debug"]
 
 [profile.dev]
 debug = 0
