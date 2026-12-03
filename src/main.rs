@@ -2,6 +2,7 @@
 mod desktop;
 mod library;
 mod player;
+mod system;
 
 use gpui_kit::{prelude::*, *};
 use library::{Library, Source};
@@ -29,7 +30,22 @@ const CONTROLS: [&str; 8] = [
     "勿扰模式",
     "静音",
 ];
-const ICONS: [&str; 8] = ["⚙", "◉", "ᛒ", "✈", "♧", "☾", "◐", "♪"];
+const ICONS: [&str; 8] = [
+    "\u{e713}", "\u{e701}", "\u{e702}", "\u{e709}", "\u{e945}", "\u{e708}", "\u{e7ed}", "\u{e74f}",
+];
+const INFO: [&str; 11] = [
+    "电脑品牌",
+    "用户名",
+    "品牌标志",
+    "电源状态",
+    "CPU 占用",
+    "内存占用",
+    "磁盘占用",
+    "网络接收",
+    "网络发送",
+    "GPU 占用",
+    "显存占用",
+];
 
 struct Overlay {
     focus: FocusHandle,
@@ -53,6 +69,10 @@ struct Overlay {
     player: Option<player::Player>,
     active: Option<(usize, usize)>,
     song: String,
+    monitor: Option<system::Monitor>,
+    metrics: serde_json::Value,
+    switching: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    logo: Option<Arc<RenderImage>>,
 }
 
 fn artwork(bytes: &[u8]) -> Option<Arc<RenderImage>> {
@@ -146,17 +166,23 @@ impl Overlay {
             player: None,
             active: None,
             song: String::new(),
+            monitor: system::Monitor::start().ok(),
+            metrics: serde_json::Value::Null,
+            switching: None,
+            logo: None,
         }
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let w = desktop::hwnd(window);
         if self.visible {
+            self.monitor = None;
             desktop::hide(w, self.previous);
             if let Some(bg) = self.background.take() {
                 cx.drop_image(bg, Some(window));
             }
         } else {
+            self.monitor = system::Monitor::start().ok();
             self.previous = desktop::foreground();
             self.area = desktop::monitor(self.previous);
             self.background = desktop::backdrop(self.area, 16.);
@@ -176,6 +202,38 @@ impl Overlay {
     }
 
     fn tick(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(data) = self
+            .monitor
+            .as_ref()
+            .and_then(|m| m.events.try_iter().last())
+        {
+            if self.metrics["brand"] != data["brand"] {
+                let brand = data["brand"].as_str().unwrap_or("").to_lowercase();
+                let brands: [(&str, &[u8]); 7] = [
+                    ("asus", include_bytes!("../assets/brands/asus.png")),
+                    ("acer", include_bytes!("../assets/brands/acer.png")),
+                    ("lenovo", include_bytes!("../assets/brands/lenovo.png")),
+                    ("dell", include_bytes!("../assets/brands/dell.png")),
+                    ("hp", include_bytes!("../assets/brands/hp.png")),
+                    (
+                        "microsoft",
+                        include_bytes!("../assets/brands/microsoft.png"),
+                    ),
+                    ("apple", include_bytes!("../assets/brands/apple.png")),
+                ];
+                self.logo = brands
+                    .iter()
+                    .find(|(name, _)| brand.contains(name))
+                    .and_then(|(_, b)| artwork(b));
+            }
+            self.metrics = data;
+            cx.notify();
+        }
+        if let Some(result) = self.switching.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.switching = None;
+            self.message = result.unwrap_or_else(|e| format!("系统开关 · {e}"));
+            cx.notify();
+        }
         let mut finished = false;
         if let Some(p) = &self.player {
             loop {
@@ -209,10 +267,22 @@ impl Overlay {
         }
     }
 
-    fn activate(&mut self) {
+    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let i = self.selected[self.mode];
         self.message.clear();
-        if self.mode == 0 || self.count() == 0 {
+        if self.mode == 0 {
+            if (3..=6).contains(&i) {
+                self.toggle(window, cx);
+                if let Err(e) = system::open_settings(i) {
+                    self.message = e.to_string();
+                }
+            } else if i > 0 && self.switching.is_none() {
+                self.switching = Some(system::control(i));
+                self.message = "正在读取系统状态…".into();
+            }
+            return;
+        }
+        if self.count() == 0 {
             return;
         }
         self.player = None;
@@ -265,10 +335,103 @@ impl Overlay {
             "left" => self.step(-1),
             "right" => self.step(1),
             "tab" => self.status_page = (self.status_page + 1) % 3,
-            "space" if !event.is_held => self.activate(),
+            "space" if !event.is_held => self.activate(window, cx),
             _ => return,
         }
         cx.notify();
+    }
+
+    fn status_card(&self, s: f32, cx: &Context<Self>) -> Div {
+        let rows: &[usize] = match self.status_page {
+            0 => &[3, 4, 5],
+            1 => &[6, 7, 8],
+            _ => &[9, 10],
+        };
+        let mut card = div()
+            .absolute()
+            .right(px(32. * s))
+            .bottom(px(28. * s))
+            .w(px(432. * s))
+            .flex()
+            .flex_col();
+        let mut dots = div()
+            .flex()
+            .justify_end()
+            .items_center()
+            .gap(px(9. * s))
+            .mb(px(8. * s));
+        for i in 0..3 {
+            dots = dots.child(
+                div()
+                    .size(px(if i == self.status_page {
+                        15. * s
+                    } else {
+                        11. * s
+                    }))
+                    .rounded_full()
+                    .bg(if i == self.status_page {
+                        rgb(0xfaf8fa)
+                    } else {
+                        rgb(0x9a959e)
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, _, _, cx| {
+                            v.status_page = i;
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        let mut head = div()
+            .h(px(72. * s))
+            .px(px(13. * s))
+            .flex()
+            .items_center()
+            .justify_between()
+            .bg(rgba(0x282334db))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(caption(system::metric(&self.metrics, 0), 21. * s))
+                    .child(caption(system::metric(&self.metrics, 1), 23. * s)),
+            );
+        head = if let Some(logo) = &self.logo {
+            head.child(
+                img(logo.clone())
+                    .w(px(126. * s))
+                    .h(px(56. * s))
+                    .object_fit(ObjectFit::Contain)
+                    .opacity(0.5),
+            )
+        } else {
+            head.child(
+                div()
+                    .font_family("Segoe Fluent Icons")
+                    .text_size(px(42. * s))
+                    .opacity(0.5)
+                    .child("\u{e7f4}"),
+            )
+        };
+        card = card.child(dots).child(head);
+        for &i in rows {
+            card = card.child(
+                div()
+                    .h(px(37. * s))
+                    .px(px(13. * s))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .bg(rgba(0xaba5a785))
+                    .border_b_1()
+                    .border_color(rgba(0xffffff26))
+                    .child(caption(INFO[i], 20. * s))
+                    .child(caption(system::metric(&self.metrics, i), 20. * s)),
+            );
+        }
+        card
     }
 }
 
@@ -391,9 +554,9 @@ impl Render for Overlay {
                 .cursor_pointer()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |v, _, _, cx| {
+                    cx.listener(move |v, _, w, cx| {
                         if offset == 0 {
-                            v.activate();
+                            v.activate(w, cx);
                         } else {
                             v.step(offset);
                         }
@@ -410,10 +573,14 @@ impl Render for Overlay {
                         .items_center()
                         .justify_center()
                         .bg(rgba(0x201d27e8))
-                        .child(caption(
-                            if self.mode == 0 { ICONS[i] } else { "♫" },
-                            48. * s,
-                        )),
+                        .font_family("Segoe Fluent Icons")
+                        .text_size(px(48. * s))
+                        .text_color(match system::state(&self.metrics, i) {
+                            Some(true) => rgb(0xa4df81),
+                            Some(false) => rgb(0x95909b),
+                            None => rgb(0xe2dee4),
+                        })
+                        .child(if self.mode == 0 { ICONS[i] } else { "\u{e8d6}" }),
                 )
             };
             root = root.child(tile);
@@ -444,8 +611,14 @@ impl Render for Overlay {
                 .get(selected)
                 .map(|t| t.artist.as_str())
                 .unwrap_or("请在 library.json 的 local 中添加曲目")
+        } else if self.mode == 0 && (3..=6).contains(&selected) {
+            "在 Windows 设置中调整"
         } else {
-            ""
+            match system::state(&self.metrics, selected) {
+                Some(true) => "已开启",
+                Some(false) => "已关闭",
+                None => "",
+            }
         };
         root = root
             .child(
@@ -453,8 +626,8 @@ impl Render for Overlay {
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|v, _, _, cx| {
-                            v.activate();
+                        cx.listener(|v, _, w, cx| {
+                            v.activate(w, cx);
                             cx.notify();
                         }),
                     )
@@ -498,7 +671,7 @@ impl Render for Overlay {
                     .child(caption(name, 34. * s))
                     .children(detail.lines().map(|line| caption(line, 21. * s))),
             );
-        root
+        root.child(self.status_card(s, cx))
     }
 }
 
