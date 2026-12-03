@@ -25,11 +25,13 @@ fn launch(control: Option<&str>) -> std::io::Result<Child> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(include_bytes!("../engine/system.ps1"))?;
+    let script: &[u8] = match control {
+        Some("Airplane" | "Energy" | "Night" | "Quiet") => {
+            include_bytes!("../engine/settings-control.ps1")
+        }
+        _ => include_bytes!("../engine/system.ps1"),
+    };
+    child.stdin.take().unwrap().write_all(script)?;
     Ok(child)
 }
 pub struct Monitor {
@@ -60,20 +62,27 @@ impl Drop for Monitor {
     }
 }
 
-pub fn control(i: usize) -> Receiver<Result<String, String>> {
+pub fn control(i: usize) -> Receiver<Result<(usize, bool), String>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let result = match i {
-            1 | 2 | 7 => launch(Some(match i {
-                1 => "WiFi",
-                2 => "Bluetooth",
-                _ => "Mute",
-            }))
+        let name = [
+            "",
+            "WiFi",
+            "Bluetooth",
+            "Airplane",
+            "Energy",
+            "Night",
+            "Quiet",
+            "Mute",
+        ][i];
+        let result = launch(Some(name))
             .and_then(Child::wait_with_output)
             .map_err(|e| e.to_string())
             .and_then(|o| {
                 if o.status.success() {
-                    Ok(String::new())
+                    serde_json::from_slice::<bool>(&o.stdout)
+                        .map(|value| (i, value))
+                        .map_err(|e| e.to_string())
                 } else {
                     Err(String::from_utf8_lossy(&o.stderr)
                         .lines()
@@ -81,28 +90,10 @@ pub fn control(i: usize) -> Receiver<Result<String, String>> {
                         .unwrap_or("系统拒绝切换")
                         .to_string())
                 }
-            }),
-            _ => Err("该控制项需要 Windows 设置".into()),
-        };
+            });
         let _ = tx.send(result);
     });
     rx
-}
-
-pub fn open_settings(i: usize) -> std::io::Result<()> {
-    let uri = match i {
-        1 => "network-wifi",
-        2 => "bluetooth",
-        3 => "network-airplanemode",
-        4 => "powersleep",
-        5 => "nightlight",
-        6 => "notifications",
-        _ => "sound",
-    };
-    hidden("explorer.exe")
-        .arg(format!("ms-settings:{uri}"))
-        .spawn()
-        .map(|_| ())
 }
 
 pub fn state(data: &Value, i: usize) -> Option<bool> {
@@ -120,6 +111,8 @@ pub fn state(data: &Value, i: usize) -> Option<bool> {
             "Off" | "Disabled" => Some(false),
             _ => None,
         }),
+        5 => data["night"].as_bool(),
+        6 => data["quiet"].as_bool(),
         7 => data["mute"].as_bool(),
         _ => None,
     }

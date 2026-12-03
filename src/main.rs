@@ -18,7 +18,7 @@ const CONTROLS: [&str; 8] = [
     "Wi-Fi",
     "蓝牙",
     "飞行模式",
-    "节能模式",
+    "始终使用节能模式",
     "夜间模式",
     "勿扰模式",
     "静音",
@@ -65,7 +65,7 @@ struct Overlay {
     song: String,
     monitor: Option<system::Monitor>,
     metrics: serde_json::Value,
-    switching: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    switching: Option<std::sync::mpsc::Receiver<Result<(usize, bool), String>>>,
     logo: Option<Arc<RenderImage>>,
     update_rx: Option<std::sync::mpsc::Receiver<String>>,
 }
@@ -283,7 +283,23 @@ impl Overlay {
         }
         if let Some(result) = self.switching.as_ref().and_then(|r| r.try_recv().ok()) {
             self.switching = None;
-            self.message = result.unwrap_or_else(|e| format!("系统开关 · {e}"));
+            match result {
+                Ok((i, enabled)) => {
+                    if i == 5 {
+                        self.metrics["night"] = enabled.into();
+                    }
+                    self.message = format!(
+                        "{} · {}",
+                        CONTROLS[i],
+                        if enabled { "已开启" } else { "已关闭" }
+                    );
+                }
+                Err(e) => self.message = format!("系统开关 · {e}"),
+            }
+            if self.visible {
+                desktop::show(desktop::hwnd(w), self.area);
+                w.focus(&self.focus, cx);
+            }
             cx.notify();
         }
         let mut finished = false;
@@ -319,17 +335,12 @@ impl Overlay {
         }
     }
 
-    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
         let i = self.selected[self.mode];
         self.message.clear();
         if self.mode == 0 {
             if i == 0 {
                 self.settings = Some(settings_view::Settings::default());
-            } else if (3..=6).contains(&i) {
-                self.toggle(window, cx);
-                if let Err(e) = system::open_settings(i) {
-                    self.message = e.to_string();
-                }
             } else if i > 0 && self.switching.is_none() {
                 self.switching = Some(system::control(i));
                 self.message = "正在读取系统状态…".into();
@@ -693,8 +704,6 @@ impl Render for Overlay {
                 .get(selected)
                 .map(|t| t.artist.as_str())
                 .unwrap_or("请在 library.json 的 local 中添加曲目")
-        } else if self.mode == 0 && (3..=6).contains(&selected) {
-            "在 Windows 设置中调整"
         } else {
             match system::state(&self.metrics, selected) {
                 Some(true) => "已开启",
@@ -717,7 +726,10 @@ impl Render for Overlay {
                         format!(
                             "{}  {}",
                             preferences::key_label(&self.prefs.keys[5]),
-                            if self.active == Some((self.mode, selected)) {
+                            if self.active == Some((self.mode, selected))
+                                || (self.mode == 0
+                                    && system::state(&self.metrics, selected) == Some(true))
+                            {
                                 "关闭"
                             } else {
                                 "打开"

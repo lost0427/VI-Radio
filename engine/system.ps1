@@ -53,8 +53,11 @@ if ($env:VI_RADIO_CONTROL) {
                 $desired = if ($radio.State -eq 'On') {'Off'}else{'On'}
                 $result = Await-Result ($radio.SetStateAsync($desired)) ([Windows.Devices.Radios.RadioAccessStatus])
                 if ($result -ne 'Allowed') {throw "Radio switch: $result"}
+                for ($i = 0; $i -lt 20 -and $radio.State -ne $desired; $i++) { Start-Sleep -Milliseconds 100 }
+                if ($radio.State -ne $desired) { throw 'Radio did not confirm the switch' }
+                ConvertTo-Json -InputObject ($radio.State -eq 'On') -Compress
             }
-            'Mute' {$null = [SystemSound]::Mute($true)}
+            'Mute' { ConvertTo-Json -InputObject ([SystemSound]::Mute($true)) -Compress }
         }
     } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
     exit 0
@@ -63,11 +66,16 @@ if ($env:VI_RADIO_CONTROL) {
 $computer = Get-CimInstance Win32_ComputerSystem
 $os = Get-CimInstance Win32_OperatingSystem
 $drive = $env:SystemDrive
+$nightKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate'
 do {
     $radioStates = @{}
     try { foreach ($radio in Radios) { $radioStates[$radio.Kind.ToString()] = $radio.State.ToString() } } catch {}
     $mute = try {[SystemSound]::Mute($false)} catch {$null}
     $energy = [Windows.System.Power.PowerManager]::EnergySaverStatus.ToString()
+    $quiet = try {
+        $mode = [Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]::GetDefault().NotificationMode
+        if ($null -ne $mode) { $mode -ne 'Unrestricted' }
+    } catch { $null }
     $battery = [Windows.System.Power.PowerManager]::BatteryStatus.ToString()
     $percent = [Windows.System.Power.PowerManager]::RemainingChargePercent
     $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'" -ErrorAction SilentlyContinue
@@ -80,6 +88,12 @@ do {
     } | Measure-Object -Maximum
     $vram = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue
     $airplane = Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState' '(default)' -ErrorAction SilentlyContinue
+    # Windows 11 stores the manual switch in the nested CloudStore record. Unknown layouts stay unset.
+    $night = try {
+        $record = Get-ChildItem -LiteralPath $nightKey -ErrorAction Stop | Select-Object -First 1
+        $bytes = [BitConverter]::ToString((Get-ItemPropertyValue $record.PSPath Data))
+        if ($bytes -match '-43-42-01-00-(10-00-)?D0-0A-') { [bool]$Matches[1] }
+    } catch { $null }
     [ordered]@{
         brand = $computer.Manufacturer; user = $env:USERNAME
         battery = $battery; percent = $percent; cpu = $cpu.PercentProcessorTime
@@ -89,7 +103,7 @@ do {
         tx = ($net | Measure-Object BytesSentPersec -Sum).Sum
         gpu = $busiest.Maximum; vram = $(if ($vram) { ($vram | Measure-Object DedicatedUsage -Sum).Sum })
         wifi = $radioStates['WiFi']; bluetooth = $radioStates['Bluetooth']; mute = $mute
-        energy = $energy; airplane = $airplane
+        energy = $energy; airplane = $airplane; quiet = $quiet; night = $night
     } | ConvertTo-Json -Compress
     if ($env:VI_RADIO_SAMPLE_ONCE) { break }
     Start-Sleep -Seconds 2

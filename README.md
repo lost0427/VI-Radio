@@ -29,6 +29,6 @@ Preferences are in `settings.json`. Set `VI_RADIO_HOME` to use a separate data d
 cargo test --locked --no-default-features
 ```
 
-These tests cover broadcast boundaries, PCM gain, update integrity and native local playback. The playback test uses FFmpeg and a dummy audio device. Wi-Fi, Bluetooth and system mute use Windows APIs. Airplane mode, energy saver, night light and Do Not Disturb currently open their respective Windows Settings pages.
+These tests cover broadcast boundaries, PCM gain, update integrity and native local playback. The playback test uses FFmpeg and a dummy audio device. Wi-Fi, Bluetooth and system mute use Windows APIs. On Windows 11 the other four switches operate the corresponding Settings control using UI Automation and wait for Windows to confirm the change. The energy saver tile toggles “Always use energy saver”. Windows policies or differences between OS builds can make a control unavailable.
 
 Station cover artwork comes from the supplied reference. Brand outlines are derived from [Simple Icons](https://simpleicons.org/).
