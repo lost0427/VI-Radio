@@ -1,24 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod desktop;
-mod library;
-mod player;
+use vi_radio::{COVERS, library, player, preferences};
+mod settings_view;
 mod system;
 
 use gpui_kit::{prelude::*, *};
-use library::{Library, Source};
+use library::Library;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 
-const COVERS: [&[u8]; 5] = [
-    include_bytes!("../assets/covers/liberty.png"),
-    include_bytes!("../assets/covers/emotion.png"),
-    include_bytes!("../assets/covers/flash.png"),
-    include_bytes!("../assets/covers/blues.png"),
-    include_bytes!("../assets/covers/honey.png"),
-];
 const MODES: [&str; 3] = ["电脑", "电台", "点播"];
 const CONTROLS: [&str; 8] = [
     "设置",
@@ -62,10 +55,11 @@ struct Overlay {
     direction: f32,
     library: Library,
     stations: Vec<usize>,
-    source: Source,
-    mix: bool,
-    gugu: bool,
-    volume: u8,
+    prefs: preferences::Prefs,
+    settings: Option<settings_view::Settings>,
+    opened: Instant,
+    live: bool,
+    last_capture: Instant,
     player: Option<player::Player>,
     active: Option<(usize, usize)>,
     song: String,
@@ -73,6 +67,7 @@ struct Overlay {
     metrics: serde_json::Value,
     switching: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     logo: Option<Arc<RenderImage>>,
+    update_rx: Option<std::sync::mpsc::Receiver<String>>,
 }
 
 fn artwork(bytes: &[u8]) -> Option<Arc<RenderImage>> {
@@ -84,14 +79,30 @@ fn artwork(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 }
 
 impl Overlay {
+    fn check_updates(&mut self, manual: bool) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let prefs = self.prefs.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update_rx = Some(rx);
+        self.message = "正在检查更新…".into();
+        std::thread::spawn(move || {
+            let _ = tx.send(vi_radio::updates::check(&prefs, manual));
+        });
+    }
     fn open(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let owner = desktop::foreground();
         let area = desktop::monitor(owner);
-        let background = desktop::backdrop(area, 16.);
         let hwnd = desktop::hwnd(window);
         let mut message = String::new();
         let dir = library::home_dir();
+        let prefs = preferences::Prefs::load(&dir).unwrap_or_else(|e| {
+            message = format!("设置读取失败 · {e}");
+            preferences::Prefs::default()
+        });
+        let background = desktop::backdrop(area, prefs.blur as f32);
         let library = Library::load(&dir).unwrap_or_else(|e| {
             message = format!("节目表读取失败 · {e}");
             Library::parse(include_str!("../assets/library.json"), &dir).expect("bundled library")
@@ -111,11 +122,18 @@ impl Overlay {
             .stations
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.tracks(Source::YouTube, false).is_some())
+            .filter(|(_, s)| s.tracks(prefs.source, prefs.mix).is_some())
             .map(|(i, _)| i)
             .collect();
-        let initial = stations.len().saturating_sub(1).min(2);
-        match desktop::install(hwnd, "alt-shift-r") {
+        let initial = if prefs.random && !stations.is_empty() {
+            library::now_ms() as usize % stations.len()
+        } else {
+            stations
+                .iter()
+                .position(|&i| library.stations[i].id == prefs.last)
+                .unwrap_or(0)
+        };
+        match desktop::install(hwnd) {
             Ok(rx) => cx
                 .spawn_in(window, async move |view, cx| {
                     while rx.recv().await.is_ok() {
@@ -129,6 +147,9 @@ impl Overlay {
                 })
                 .detach(),
             Err(e) => message = format!("全局快捷键注册失败 · {e}"),
+        }
+        if let Err(e) = desktop::register(hwnd, &prefs.keys[0]) {
+            message = format!("全局快捷键注册失败 · {e}");
         }
         desktop::show(hwnd, area);
         window.set_window_title("VI-Radio");
@@ -144,7 +165,7 @@ impl Overlay {
             }
         })
         .detach();
-        Self {
+        let mut overlay = Self {
             focus,
             visible: true,
             previous: owner,
@@ -159,10 +180,11 @@ impl Overlay {
             direction: 0.,
             library,
             stations,
-            source: Source::YouTube,
-            mix: false,
-            gugu: false,
-            volume: 60,
+            live: prefs.blur_mode != 1 && desktop::exclude_capture(hwnd, true),
+            prefs,
+            settings: None,
+            opened: Instant::now(),
+            last_capture: Instant::now(),
             player: None,
             active: None,
             song: String::new(),
@@ -170,12 +192,22 @@ impl Overlay {
             metrics: serde_json::Value::Null,
             switching: None,
             logo: None,
+            update_rx: None,
+        };
+        if overlay.prefs.auto.iter().any(|b| *b) {
+            overlay.check_updates(false);
         }
+        overlay
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let w = desktop::hwnd(window);
         if self.visible {
+            self.settings = None;
+            if self.live {
+                desktop::exclude_capture(w, false);
+                self.live = false;
+            }
             self.monitor = None;
             desktop::hide(w, self.previous);
             if let Some(bg) = self.background.take() {
@@ -185,7 +217,9 @@ impl Overlay {
             self.monitor = system::Monitor::start().ok();
             self.previous = desktop::foreground();
             self.area = desktop::monitor(self.previous);
-            self.background = desktop::backdrop(self.area, 16.);
+            self.background = desktop::backdrop(self.area, self.prefs.blur as f32);
+            self.opened = Instant::now();
+            self.live = self.prefs.blur_mode != 1 && desktop::exclude_capture(w, true);
             desktop::show(w, self.area);
             window.focus(&self.focus, cx);
         }
@@ -201,7 +235,25 @@ impl Overlay {
         ][self.mode]
     }
 
-    fn tick(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(result) = self.update_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.message = result;
+            self.update_rx = None;
+            cx.notify();
+        }
+        if self.visible && self.live && self.last_capture.elapsed() > Duration::from_millis(95) {
+            if let Some(next) = desktop::backdrop(self.area, self.prefs.blur as f32) {
+                if let Some(old) = self.background.replace(next) {
+                    cx.drop_image(old, Some(w));
+                }
+                cx.notify();
+            }
+            self.last_capture = Instant::now();
+            if self.prefs.blur_mode == 2 && self.opened.elapsed() > Duration::from_millis(260) {
+                self.live = false;
+                desktop::exclude_capture(desktop::hwnd(w), false);
+            }
+        }
         if let Some(data) = self
             .monitor
             .as_ref()
@@ -271,7 +323,9 @@ impl Overlay {
         let i = self.selected[self.mode];
         self.message.clear();
         if self.mode == 0 {
-            if (3..=6).contains(&i) {
+            if i == 0 {
+                self.settings = Some(settings_view::Settings::default());
+            } else if (3..=6).contains(&i) {
                 self.toggle(window, cx);
                 if let Err(e) = system::open_settings(i) {
                     self.message = e.to_string();
@@ -292,11 +346,11 @@ impl Overlay {
         let request = if self.mode == 1 {
             let s = &self.library.stations[self.stations[i]];
             player::request(
-                s.tracks(self.source, self.mix).unwrap(),
+                s.tracks(self.prefs.source, self.prefs.mix).unwrap(),
                 self.library.epoch_ms,
-                self.gugu,
-                serde_json::json!({}),
-                self.volume,
+                self.prefs.gugu,
+                self.prefs.network(),
+                self.prefs.volume,
             )
         } else {
             let t = &self.library.local[i];
@@ -304,10 +358,14 @@ impl Overlay {
                 self.message = format!("找不到文件 · {}", t.path.display());
                 return;
             }
-            player::local_request(t, self.volume)
+            player::local_request(t, self.prefs.volume)
         };
         match player::Player::start(&library::home_dir(), request) {
             Ok(p) => {
+                if self.mode == 1 {
+                    self.prefs.last = self.library.stations[self.stations[i]].id.clone();
+                    self.save_prefs();
+                }
                 self.player = Some(p);
                 self.active = Some((self.mode, i));
                 self.song = "正在连接…".into();
@@ -323,19 +381,29 @@ impl Overlay {
             self.selected[self.mode] =
                 (self.selected[self.mode] as isize + delta).rem_euclid(n as isize) as usize;
             self.direction = delta.signum() as f32;
+            if delta != 0 {
+                desktop::click_sound();
+            }
             self.moved = Instant::now();
         }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event.keystroke.key.as_str() {
-            "escape" => self.toggle(window, cx),
-            "up" => self.mode = (self.mode + 2) % 3,
-            "down" => self.mode = (self.mode + 1) % 3,
-            "left" => self.step(-1),
-            "right" => self.step(1),
-            "tab" => self.status_page = (self.status_page + 1) % 3,
-            "space" if !event.is_held => self.activate(window, cx),
+        let binding = settings_view::binding(&event.keystroke);
+        let action = self.prefs.keys.iter().position(|k| k == &binding);
+        if self.settings.is_some() {
+            self.settings_key(event, action, window, cx);
+            cx.notify();
+            return;
+        }
+        match action {
+            Some(6) => self.toggle(window, cx),
+            Some(1) => self.mode = (self.mode + 2) % 3,
+            Some(2) => self.mode = (self.mode + 1) % 3,
+            Some(3) => self.step(-1),
+            Some(4) => self.step(1),
+            Some(7) => self.status_page = (self.status_page + 1) % 3,
+            Some(5) if !event.is_held => self.activate(window, cx),
             _ => return,
         }
         cx.notify();
@@ -395,10 +463,16 @@ impl Overlay {
                 div()
                     .flex()
                     .flex_col()
-                    .child(caption(system::metric(&self.metrics, 0), 21. * s))
-                    .child(caption(system::metric(&self.metrics, 1), 23. * s)),
+                    .when(self.prefs.fields[0], |d| {
+                        d.child(caption(system::metric(&self.metrics, 0), 21. * s))
+                    })
+                    .when(self.prefs.fields[1], |d| {
+                        d.child(caption(system::metric(&self.metrics, 1), 23. * s))
+                    }),
             );
-        head = if let Some(logo) = &self.logo {
+        head = if !self.prefs.fields[2] {
+            head
+        } else if let Some(logo) = &self.logo {
             head.child(
                 img(logo.clone())
                     .w(px(126. * s))
@@ -417,6 +491,9 @@ impl Overlay {
         };
         card = card.child(dots).child(head);
         for &i in rows {
+            if !self.prefs.fields[i] {
+                continue;
+            }
             card = card.child(
                 div()
                     .h(px(37. * s))
@@ -471,7 +548,9 @@ impl Render for Overlay {
         let view = window.viewport_size();
         let s = (f32::from(view.width) / 1920.)
             .min(f32::from(view.height) / 1080.)
-            .max(0.1);
+            .max(0.1)
+            * self.prefs.scale as f32
+            / 100.;
         let width = f32::from(view.width) / s;
         let mid = width / 2.;
         let mut root = div()
@@ -500,6 +579,9 @@ impl Render for Overlay {
                     cx.listener(|v, _, w, cx| v.toggle(w, cx)),
                 ),
         );
+        if self.settings.is_some() {
+            return root.child(self.settings_page(s, cx));
+        }
         let mut modes = panel(mid - 476., 28., 130., 126., s)
             .flex()
             .flex_col()
@@ -632,11 +714,15 @@ impl Render for Overlay {
                         }),
                     )
                     .child(caption(
-                        if self.active == Some((self.mode, selected)) {
-                            "空格  关闭"
-                        } else {
-                            "空格  打开"
-                        },
+                        format!(
+                            "{}  {}",
+                            preferences::key_label(&self.prefs.keys[5]),
+                            if self.active == Some((self.mode, selected)) {
+                                "关闭"
+                            } else {
+                                "打开"
+                            }
+                        ),
                         23. * s,
                     )),
             )
@@ -671,11 +757,14 @@ impl Render for Overlay {
                     .child(caption(name, 34. * s))
                     .children(detail.lines().map(|line| caption(line, 21. * s))),
             );
-        root.child(self.status_card(s, cx))
+        root.when(self.prefs.status, |r| r.child(self.status_card(s, cx)))
     }
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--audio-worker") {
+        std::process::exit(vi_radio::audio::worker());
+    }
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         let opts = WindowOptions {

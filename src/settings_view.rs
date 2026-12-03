@@ -1,0 +1,495 @@
+use crate::{
+    Overlay, desktop, library, player,
+    preferences::{self, GROUPS, Prefs, key_label},
+};
+use gpui_kit::{prelude::*, *};
+
+#[derive(Default)]
+pub struct Settings {
+    pub group: usize,
+    row: usize,
+    detail: bool,
+    edit: Option<String>,
+}
+
+pub fn binding(k: &Keystroke) -> String {
+    let m = k.modifiers;
+    let mut keys = Vec::new();
+    for (on, key) in [
+        (m.control, "ctrl"),
+        (m.alt, "alt"),
+        (m.shift, "shift"),
+        (m.platform, "win"),
+    ] {
+        if on {
+            keys.push(key);
+        }
+    }
+    keys.push(&k.key);
+    keys.join("-")
+}
+
+impl Overlay {
+    pub fn save_prefs(&mut self) {
+        if let Err(e) = self.prefs.save() {
+            self.message = format!("保存失败 · {e}");
+        }
+    }
+    fn group(&mut self, i: usize, detail: bool) {
+        self.settings = Some(Settings {
+            group: i,
+            row: 0,
+            detail,
+            edit: None,
+        });
+        self.message.clear();
+    }
+    pub fn settings_key(
+        &mut self,
+        e: &KeyDownEvent,
+        action: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let st = self.settings.as_mut().unwrap();
+        let (g, r) = (st.group, st.row);
+        if let Some(buf) = &mut st.edit {
+            if e.keystroke.key == "escape" {
+                st.edit = None;
+                return;
+            }
+            if g == 1 {
+                let val = binding(&e.keystroke);
+                if self.set_binding(r, &val, w) {
+                    self.settings.as_mut().unwrap().edit = None;
+                    self.save_prefs();
+                }
+            } else if e.keystroke.key == "enter" {
+                let val = buf.trim().to_string();
+                if self.store_text(g, r, val) {
+                    self.settings.as_mut().unwrap().edit = None;
+                    self.save_prefs();
+                }
+            } else if e.keystroke.key == "backspace" {
+                buf.pop();
+            } else if e.keystroke.modifiers.control && e.keystroke.key == "v" {
+                if let Some(v) = cx.read_from_clipboard().and_then(|s| s.text()) {
+                    buf.push_str(&v);
+                }
+            } else if let Some(ch) = &e.keystroke.key_char {
+                if !ch.chars().any(char::is_control) {
+                    buf.push_str(ch);
+                }
+            }
+            return;
+        }
+        if !st.detail {
+            match action {
+                Some(1) => self.group((g + 5) % 6, false),
+                Some(2) => self.group((g + 1) % 6, false),
+                Some(5) => self.group(g, true),
+                Some(6) => self.settings = None,
+                _ => {}
+            }
+            return;
+        }
+        let n = self.prefs.rows(g).len();
+        match action {
+            Some(1) => st.row = (r + n - 1) % n,
+            Some(2) => st.row = (r + 1) % n,
+            Some(9) => self.group((g + 5) % 6, true),
+            Some(10) => self.group((g + 1) % 6, true),
+            Some(6) => self.group(g, false),
+            Some(3 | 4 | 5 | 8) if !e.is_held || matches!(action, Some(3 | 4)) => self.change(
+                if action == Some(3) { -1 } else { 1 },
+                action == Some(8),
+                w,
+                cx,
+            ),
+            _ => {}
+        }
+    }
+    fn set_binding(&mut self, row: usize, val: &str, w: &Window) -> bool {
+        if val == self.prefs.keys[row] {
+            return true;
+        }
+        if self.prefs.keys.iter().any(|s| s == val) {
+            self.message = "快捷键已被其他操作使用".into();
+            return false;
+        }
+        if row == 0 {
+            if let Err(e) = desktop::rebind(desktop::hwnd(w), val, &self.prefs.keys[0]) {
+                self.message = e.to_string();
+                return false;
+            }
+        }
+        self.prefs.keys[row] = val.into();
+        self.message.clear();
+        true
+    }
+    fn store_text(&mut self, g: usize, r: usize, val: String) -> bool {
+        let valid = match (g, r) {
+            (4, 1) => val.is_empty() || val.starts_with("https://"),
+            (4, 3) => {
+                val.is_empty()
+                    || ([
+                        "http://",
+                        "https://",
+                        "socks4://",
+                        "socks5://",
+                        "socks5h://",
+                    ]
+                    .iter()
+                    .any(|s| val.starts_with(s))
+                        && !val.contains('@'))
+            }
+            (5, 3) => {
+                val.is_empty()
+                    || (val.split('/').count() == 2
+                        && val.split('/').all(|s| {
+                            !s.is_empty()
+                                && s != "."
+                                && s != ".."
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                        }))
+            }
+            _ => true,
+        };
+        if !valid {
+            self.message = "地址格式无效".into();
+            return false;
+        }
+        match (g, r) {
+            (4, 1) => self.prefs.mirror = val,
+            (4, 3) => self.prefs.proxy = val,
+            (4, 4) => self.prefs.username = val,
+            (4, 5) => {
+                if let Err(e) = preferences::set_password(&val) {
+                    self.message = e.to_string();
+                    return false;
+                }
+            }
+            (5, 3) => self.prefs.repository = val,
+            _ => {}
+        }
+        self.message.clear();
+        true
+    }
+    fn change(&mut self, d: i32, reset: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let st = self.settings.as_ref().unwrap();
+        let (g, r) = (st.group, st.row);
+        let def = Prefs::default();
+        self.message.clear();
+        macro_rules! setting {
+            ($field:ident,$value:expr) => {
+                self.prefs.$field = if reset { def.$field } else { $value }
+            };
+        }
+        match (g, r) {
+            (0, 0) => setting!(
+                scale,
+                (self.prefs.scale as i32 + 5 * d).clamp(65, 140) as u16
+            ),
+            (0, 1) => setting!(blur, (self.prefs.blur as i32 + 2 * d).clamp(0, 48) as u8),
+            (0, 2) => setting!(
+                blur_mode,
+                (self.prefs.blur_mode as i32 + d).rem_euclid(3) as usize
+            ),
+            (1, _) => {
+                if reset {
+                    self.set_binding(r, &def.keys[r], w);
+                } else {
+                    self.settings.as_mut().unwrap().edit = Some(String::new());
+                    return;
+                }
+            }
+            (2, 0) => {
+                setting!(
+                    volume,
+                    (self.prefs.volume as i32 + 5 * d).clamp(0, 100) as u8
+                );
+                if let Some(p) = &mut self.player {
+                    p.set_volume(self.prefs.volume);
+                }
+            }
+            (2, 1..=3) => {
+                match r {
+                    1 => {
+                        setting!(gugu, !self.prefs.gugu);
+                        if self.prefs.gugu {
+                            self.prefs.source = library::Source::Bilibili;
+                        }
+                    }
+                    2 => {
+                        if self.prefs.gugu {
+                            self.message = "GuguPlayer 支持 bilibili 来源".into();
+                            return;
+                        }
+                        setting!(
+                            source,
+                            if self.prefs.source == library::Source::YouTube {
+                                library::Source::Bilibili
+                            } else {
+                                library::Source::YouTube
+                            }
+                        );
+                    }
+                    _ => setting!(mix, !self.prefs.mix),
+                }
+                if self.active.is_some_and(|(m, _)| m == 1) {
+                    self.active = None;
+                    self.player = None;
+                }
+                self.stations = self
+                    .library
+                    .stations
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.tracks(self.prefs.source, self.prefs.mix).is_some())
+                    .map(|(i, _)| i)
+                    .collect();
+                self.selected[1] = self
+                    .stations
+                    .iter()
+                    .position(|&i| self.library.stations[i].id == self.prefs.last)
+                    .unwrap_or(0);
+            }
+            (2, 4) => setting!(random, !self.prefs.random),
+            (2, 5) if !reset => {
+                let _ = player::hidden("notepad.exe")
+                    .arg(library::home_dir().join("library.json"))
+                    .spawn();
+            }
+            (3, 0) => setting!(status, !self.prefs.status),
+            (3, _) => {
+                self.prefs.fields[r - 1] = if reset {
+                    true
+                } else {
+                    !self.prefs.fields[r - 1]
+                }
+            }
+            (4, 0) => setting!(mirror_on, !self.prefs.mirror_on),
+            (4, 2) => setting!(
+                proxy_mode,
+                (self.prefs.proxy_mode as i32 + d).rem_euclid(3) as usize
+            ),
+            (4, 1 | 3..=5) | (5, 3) => {
+                if reset {
+                    self.store_text(
+                        g,
+                        r,
+                        if g == 5 {
+                            def.repository
+                        } else {
+                            String::new()
+                        },
+                    );
+                } else {
+                    self.settings.as_mut().unwrap().edit = Some(if g == 4 && r == 5 {
+                        String::new()
+                    } else {
+                        self.prefs.rows(g)[r].1.clone()
+                    });
+                    return;
+                }
+            }
+            (5, 0..=2) => self.prefs.auto[r] = if reset { false } else { !self.prefs.auto[r] },
+            (5, 4) if !reset => self.check_updates(true),
+            (5, 5) if !reset => {
+                cx.quit();
+                return;
+            }
+            _ => {}
+        }
+        if g == 0 && r > 0 {
+            self.opened = std::time::Instant::now();
+            self.live = desktop::exclude_capture(desktop::hwnd(w), true);
+            if self.live && self.prefs.blur_mode == 1 {
+                if let Some(next) = desktop::backdrop(self.area, self.prefs.blur as f32) {
+                    if let Some(old) = self.background.replace(next) {
+                        cx.drop_image(old, Some(w));
+                    }
+                }
+                self.live = false;
+                desktop::exclude_capture(desktop::hwnd(w), false);
+            }
+        }
+        self.save_prefs();
+    }
+
+    pub fn settings_page(&self, s: f32, cx: &Context<Self>) -> Div {
+        let st = self.settings.as_ref().unwrap();
+        let (g, r) = (st.group, st.row);
+        let mut page = div().absolute().size_full().text_size(px(25. * s));
+        if !st.detail {
+            let mut nav = div()
+                .h_full()
+                .w(px(540. * s))
+                .bg(rgba(0x16151dec))
+                .p(px(32. * s))
+                .flex()
+                .flex_col()
+                .gap(px(10. * s))
+                .child(
+                    div()
+                        .text_size(px(78. * s))
+                        .text_color(rgb(0xf5b4d4))
+                        .mb(px(40. * s))
+                        .child("VI"),
+                );
+            for (i, label) in GROUPS.iter().enumerate() {
+                nav = nav.child(
+                    div()
+                        .h(px(62. * s))
+                        .px(px(18. * s))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .when(i == g, |d| d.bg(rgb(0xf4f2f3)).text_color(rgb(0x201e23)))
+                        .child(*label)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _, _, cx| {
+                                v.group(i, true);
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+            return page.child(nav);
+        }
+        page = page
+            .bg(linear_gradient(
+                32.,
+                linear_color_stop(rgba(0x36243ff2), 0.),
+                linear_color_stop(rgba(0x95538bf5), 1.),
+            ))
+            .p(px(36. * s))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_size(px(34. * s))
+                    .font_weight(FontWeight::BOLD)
+                    .child("设置"),
+            );
+        let mut tabs = div().flex().gap(px(3. * s)).mt(px(8. * s)).mb(px(50. * s));
+        for (i, label) in GROUPS.iter().enumerate() {
+            tabs = tabs.child(
+                div()
+                    .px(px(24. * s))
+                    .py(px(4. * s))
+                    .cursor_pointer()
+                    .bg(rgba(0xe8dce337))
+                    .when(i == g, |d| d.bg(rgb(0xfffaff)).text_color(rgb(0x201a22)))
+                    .child(*label)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, _, _, cx| {
+                            v.group(i, true);
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        let rows = self.prefs.rows(g);
+        let mut list = div().flex().flex_col().w(relative(0.50)).child(
+            div()
+                .mb(px(14. * s))
+                .text_size(px(30. * s))
+                .child(GROUPS[g]),
+        );
+        for (i, (label, value)) in rows.iter().enumerate() {
+            let displayed = if i == r {
+                st.edit
+                    .as_ref()
+                    .map(|v| {
+                        if g == 1 {
+                            "按下新快捷键".into()
+                        } else if g == 4 && r == 5 {
+                            "•".repeat(v.chars().count()) + "│"
+                        } else {
+                            v.clone() + "│"
+                        }
+                    })
+                    .unwrap_or_else(|| value.clone())
+            } else {
+                value.clone()
+            };
+            list = list.child(
+                div()
+                    .h(px(54. * s))
+                    .px(px(15. * s))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(rgba(0xffffff27))
+                    .cursor_pointer()
+                    .when(i == r, |d| {
+                        d.bg(linear_gradient(
+                            90.,
+                            linear_color_stop(rgb(0xfdf9fb), 0.),
+                            linear_color_stop(rgb(0xcdb9c9), 1.),
+                        ))
+                        .text_color(rgb(0x211b23))
+                    })
+                    .child(*label)
+                    .child(div().max_w(relative(0.68)).truncate().child(displayed))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, _, w, cx| {
+                            let st = v.settings.as_mut().unwrap();
+                            st.row = i;
+                            st.edit = None;
+                            v.change(1, false, w, cx);
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        let help = if !self.message.is_empty() {
+            self.message.clone()
+        } else if st.edit.is_some() && g != 1 {
+            "Enter 保存　Esc 取消".into()
+        } else {
+            match (g, r) {
+                (0, 1) => "调整覆盖层下方桌面的模糊程度。",
+                (0, 2) => "选择桌面画面更新的时机。",
+                (1, _) => "选择后按下新的按键组合。",
+                (2, 5) => "修改索引后重新启动电台。相对路径以配置目录为起点。",
+                (4, 1) => "填写 HTTPS 镜像前缀。",
+                (4, 3) => "支持 HTTP、HTTPS、SOCKS4 和 SOCKS5。",
+                (5, 3) => "GitHub 仓库格式为 owner/repository。",
+                _ => "",
+            }
+            .into()
+        };
+        page.child(tabs)
+            .child(
+                div().flex().gap(px(95. * s)).child(list).child(
+                    div()
+                        .w(relative(0.36))
+                        .flex()
+                        .flex_col()
+                        .gap(px(15. * s))
+                        .child(div().text_size(px(31. * s)).child(rows[r].0))
+                        .child(help),
+                ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(32. * s))
+                    .bottom(px(23. * s))
+                    .text_size(px(20. * s))
+                    .child(format!(
+                        "{}  还原此项      {}  选择      {}  返回",
+                        key_label(&self.prefs.keys[8]),
+                        key_label(&self.prefs.keys[5]),
+                        key_label(&self.prefs.keys[6])
+                    )),
+            )
+    }
+}

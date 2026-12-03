@@ -43,7 +43,7 @@ unsafe extern "system" fn messages(
     unsafe { DefSubclassProc(w, msg, wp, lp) }
 }
 
-pub fn install(w: HWND, binding: &str) -> io::Result<async_channel::Receiver<()>> {
+pub fn install(w: HWND) -> io::Result<async_channel::Receiver<()>> {
     let (tx, rx) = async_channel::bounded(1);
     unsafe {
         if SetWindowSubclass(w, Some(messages), 1, 0) == 0 {
@@ -57,7 +57,6 @@ pub fn install(w: HWND, binding: &str) -> io::Result<async_channel::Receiver<()>
         );
     }
     let _ = TOGGLE.set(tx);
-    register(w, binding)?;
     Ok(rx)
 }
 
@@ -99,6 +98,22 @@ pub fn register(w: HWND, binding: &str) -> io::Result<()> {
 
 pub fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
+}
+
+pub fn rebind(w: HWND, binding: &str, old: &str) -> io::Result<()> {
+    unsafe {
+        UnregisterHotKey(w, HOTKEY);
+    }
+    if let Err(e) = register(w, binding) {
+        let _ = register(w, old);
+        return Err(e);
+    }
+    Ok(())
+}
+pub fn click_sound() {
+    std::thread::spawn(|| unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::Beep(940, 18);
+    });
 }
 
 pub fn monitor(owner: HWND) -> RECT {
