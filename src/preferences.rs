@@ -12,7 +12,7 @@ pub struct Network {
     password: String,
 }
 impl Network {
-    pub fn proxy(&self) -> io::Result<Option<String>> {
+    pub fn proxy(&self, destination: &str) -> io::Result<Option<String>> {
         let bad = || io::Error::other("无效的代理地址");
         if self.mode == 0 {
             return Ok(Some(String::new()));
@@ -25,19 +25,16 @@ impl Network {
                     }
                 }
             }
-            let script = "([System.Net.WebRequest]::GetSystemWebProxy()).GetProxy([uri]'https://www.bilibili.com').AbsoluteUri";
+            let script = "$ErrorActionPreference='Stop'; $uri=[uri]$env:VI_PROXY_DESTINATION; $proxy=([Net.WebRequest]::GetSystemWebProxy()).GetProxy($uri); if ($proxy -and $proxy -ne $uri) { $proxy.AbsoluteUri }";
             let out = crate::player::hidden("powershell.exe")
+                .env("VI_PROXY_DESTINATION", destination)
                 .args(["-NoProfile", "-NonInteractive", "-Command", script])
                 .output()?;
             let proxy = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            return Ok(
-                if !out.status.success() || proxy.is_empty() || proxy == "https://www.bilibili.com/"
-                {
-                    None
-                } else {
-                    Some(proxy)
-                },
-            );
+            if !out.status.success() {
+                return Err(io::Error::other("无法读取 Windows 系统代理"));
+            }
+            return Ok(Some(proxy));
         }
         let mut u = url::Url::parse(&self.address).map_err(|_| bad())?;
         if !matches!(

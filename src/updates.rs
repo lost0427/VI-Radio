@@ -10,9 +10,9 @@ use std::{fs, io, path::Path, process::Stdio};
 fn fail(msg: &str) -> io::Error {
     io::Error::other(msg)
 }
-fn fetch(url: &str, proxy: Option<&str>) -> io::Result<Vec<u8>> {
+fn fetch(url: &str, network: &Network) -> io::Result<Vec<u8>> {
     let mut cmd = hidden("curl.exe");
-    proxy_env(&mut cmd, proxy);
+    proxy_env(&mut cmd, network.proxy(url)?.as_deref());
     let o = cmd
         .args([
             "--disable",
@@ -48,7 +48,7 @@ fn verified(path: &Path, data: &[u8], expected: &str) -> io::Result<()> {
     fs::write(&tmp, data)?;
     fs::rename(tmp, path)
 }
-fn update(p: &Prefs, i: usize, manual: bool, proxy: Option<&str>) -> io::Result<String> {
+fn update(p: &Prefs, i: usize, manual: bool, network: &Network) -> io::Result<String> {
     let tools = home_dir().join("tools");
     let mirror = |url: &str| {
         if p.mirror_on && !p.mirror.is_empty() {
@@ -59,7 +59,7 @@ fn update(p: &Prefs, i: usize, manual: bool, proxy: Option<&str>) -> io::Result<
     };
     if i == 2 {
         let url = "https://api.github.com/repos/Neboer/GuguPlayer/contents/BilibiliAPI.py";
-        let file: Value = serde_json::from_slice(&fetch(url, proxy)?)?;
+        let file: Value = serde_json::from_slice(&fetch(url, network)?)?;
         let path = tools.join("gugu/BilibiliAPI.py");
         let commit = file["sha"]
             .as_str()
@@ -67,7 +67,7 @@ fn update(p: &Prefs, i: usize, manual: bool, proxy: Option<&str>) -> io::Result<
         let asset = file["download_url"]
             .as_str()
             .ok_or_else(|| fail("缺少解析器地址"))?;
-        let data = fetch(&mirror(asset), proxy)?;
+        let data = fetch(&mirror(asset), network)?;
         let mut child = hidden("git.exe")
             .args(["hash-object", "--stdin"])
             .stdin(Stdio::piped())
@@ -105,7 +105,7 @@ fn update(p: &Prefs, i: usize, manual: bool, proxy: Option<&str>) -> io::Result<
     }
     let release: Value = serde_json::from_slice(&fetch(
         &format!("https://api.github.com/repos/{repo}/releases/latest"),
-        proxy,
+        network,
     )?)?;
     let tag = release["tag_name"]
         .as_str()
@@ -138,7 +138,7 @@ fn update(p: &Prefs, i: usize, manual: bool, proxy: Option<&str>) -> io::Result<
         let url = asset["browser_download_url"]
             .as_str()
             .ok_or_else(|| fail("缺少下载地址"))?;
-        verified(&path, &fetch(&mirror(url), proxy)?, hash)?;
+        verified(&path, &fetch(&mirror(url), network)?, hash)?;
     }
     if i == 0 {
         let exe = std::env::current_exe()?;
@@ -152,13 +152,9 @@ fn update(p: &Prefs, i: usize, manual: bool, proxy: Option<&str>) -> io::Result<
 
 pub fn check(p: &Prefs, manual: bool) -> String {
     let network: Network = serde_json::from_value(p.network()).expect("network settings");
-    let proxy = match network.proxy() {
-        Ok(v) => v,
-        Err(e) => return e.to_string(),
-    };
     (0..3)
         .filter(|&i| if manual { i == 0 } else { p.auto[i] })
-        .map(|i| update(p, i, manual, proxy.as_deref()).unwrap_or_else(|e| e.to_string()))
+        .map(|i| update(p, i, manual, &network).unwrap_or_else(|e| e.to_string()))
         .collect::<Vec<_>>()
         .join(" · ")
 }

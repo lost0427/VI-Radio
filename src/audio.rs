@@ -50,7 +50,14 @@ impl Drop for Process {
     }
 }
 
-fn resolve(t: &Track, req: &Request, proxy: Option<&str>) -> io::Result<Stream> {
+fn resolve(t: &Track, req: &Request) -> io::Result<Stream> {
+    let base = if t.id.starts_with("BV") {
+        "https://www.bilibili.com/video/"
+    } else {
+        "https://www.youtube.com/watch?v="
+    };
+    let url = format!("{base}{}", t.id);
+    let proxy = req.network.proxy(&url)?;
     let home = home_dir().join("tools");
     let mut cmd = if req.gugu {
         let gugu = home.join("gugu");
@@ -71,11 +78,6 @@ fn resolve(t: &Track, req: &Request, proxy: Option<&str>) -> io::Result<Stream> 
         } else {
             "yt-dlp.exe".into()
         });
-        let base = if t.id.starts_with("BV") {
-            "https://www.bilibili.com/video/"
-        } else {
-            "https://www.youtube.com/watch?v="
-        };
         cmd.args([
             "--ignore-config",
             "--no-playlist",
@@ -89,10 +91,10 @@ fn resolve(t: &Track, req: &Request, proxy: Option<&str>) -> io::Result<Stream> 
             "-J",
             "--",
         ])
-        .arg(format!("{base}{}", t.id));
+        .arg(url);
         cmd
     };
-    crate::preferences::proxy_env(&mut cmd, proxy);
+    crate::preferences::proxy_env(&mut cmd, proxy.as_deref());
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -120,19 +122,14 @@ struct Decoder {
     process: Process,
     _relay: Option<crate::relay::Relay>,
 }
-fn decoder(
-    req: &Request,
-    stream: Option<Stream>,
-    i: usize,
-    offset: u64,
-    proxy: Option<&str>,
-) -> io::Result<Decoder> {
+fn decoder(req: &Request, stream: Option<Stream>, i: usize, offset: u64) -> io::Result<Decoder> {
     let mut cmd = hidden("ffmpeg.exe");
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
     let mut relay = None;
     if let Some(stream) = stream {
-        let url = if proxy.is_some_and(|p| !p.is_empty()) {
-            let r = crate::relay::Relay::new(stream, proxy.map(str::to_owned))?;
+        let proxy = req.network.proxy(&stream.url)?;
+        let url = if proxy.as_deref().is_some_and(|p| !p.is_empty()) {
+            let r = crate::relay::Relay::new(stream, proxy)?;
             let url = r.url.clone();
             relay = Some(r);
             url
@@ -145,7 +142,7 @@ fn decoder(
                     headers.push_str(&format!("{k}: {v}\r\n"));
                 }
             }
-            crate::preferences::proxy_env(&mut cmd, proxy);
+            crate::preferences::proxy_env(&mut cmd, proxy.as_deref());
             cmd.args(["-rw_timeout", "15000000", "-headers", &headers]);
             stream.url
         };
@@ -190,21 +187,20 @@ fn gain(samples: &mut [u8], volume: u8) {
 
 fn play(req: Arc<Request>, volume: &AtomicU8) -> io::Result<()> {
     let online = req.local.is_none();
-    let proxy = if online { req.network.proxy()? } else { None };
     let mut i = 0;
     let mut offset = 0;
     let mut source = if online {
         loop {
             i = locate(&req.tracks, req.epoch_ms, now_ms()).0;
-            let stream = resolve(&req.tracks[i], &req, proxy.as_deref())?;
+            let stream = resolve(&req.tracks[i], &req)?;
             let (current, pos) = locate(&req.tracks, req.epoch_ms, now_ms());
             if current == i {
                 offset = pos;
-                break decoder(&req, Some(stream), i, pos, proxy.as_deref())?;
+                break decoder(&req, Some(stream), i, pos)?;
             }
         }
     } else {
-        decoder(&req, None, 0, 0, None)?
+        decoder(&req, None, 0, 0)?
     };
     let mut sink = Process(
         hidden("ffplay.exe")
@@ -262,10 +258,9 @@ fn play(req: Arc<Request>, volume: &AtomicU8) -> io::Result<()> {
             }
             if online && pending.is_none() && t.duration_ms.saturating_sub(pos) <= 30_000 {
                 let req = req.clone();
-                let proxy = proxy.clone();
                 pending = Some(thread::spawn(move || {
-                    let stream = resolve(&req.tracks[next], &req, proxy.as_deref())?;
-                    decoder(&req, Some(stream), next, 0, proxy.as_deref())
+                    let stream = resolve(&req.tracks[next], &req)?;
+                    decoder(&req, Some(stream), next, 0)
                 }));
             }
             gain(&mut buf[..whole], volume.load(Ordering::Relaxed));
@@ -289,13 +284,7 @@ fn play(req: Arc<Request>, volume: &AtomicU8) -> io::Result<()> {
         }
         source = match pending {
             Some(p) => p.join().map_err(|_| decode_error())??,
-            None => decoder(
-                &req,
-                Some(resolve(&req.tracks[next], &req, proxy.as_deref())?),
-                next,
-                0,
-                proxy.as_deref(),
-            )?,
+            None => decoder(&req, Some(resolve(&req.tracks[next], &req)?), next, 0)?,
         };
         i = next;
         offset = 0;
