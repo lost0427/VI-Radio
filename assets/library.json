@@ -1,0 +1,221 @@
+{
+  "epoch_ms": 1704067200000,
+  "stations": [
+    {
+      "id": "liberty",
+      "name": "自由灵魂经典",
+      "cover": "covers/liberty.png",
+      "programs": [
+        {
+          "source": "YouTube",
+          "tracks": [
+            {
+              "id": "Zi_XLOBDo_Y",
+              "duration_ms": 296000,
+              "cues": [
+                {
+                  "title": "Billie Jean",
+                  "artist": "Michael Jackson"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "emotion",
+      "name": "情感 98.3",
+      "cover": "covers/emotion.png",
+      "programs": [
+        {
+          "source": "YouTube",
+          "tracks": [
+            {
+              "id": "8UVNT4wvIGY",
+              "duration_ms": 244000,
+              "cues": [
+                {
+                  "title": "Somebody That I Used to Know",
+                  "artist": "Gotye ft. Kimbra"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "source": "Bilibili",
+          "tracks": [
+            {
+              "id": "BV178411a7jv",
+              "duration_ms": 397162,
+              "cues": [
+                {
+                  "title": "カナタハルカ",
+                  "artist": "RADWIMPS"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flash",
+      "name": "闪电FM",
+      "cover": "covers/flash.png",
+      "programs": [
+        {
+          "source": "YouTube",
+          "tracks": [
+            {
+              "id": "C-dvTjK_07c",
+              "duration_ms": 246000,
+              "cues": [
+                {
+                  "title": "DJ Got Us Fallin’ in Love",
+                  "artist": "Usher ft. Pitbull"
+                }
+              ]
+            },
+            {
+              "id": "4fndeDfaWCg",
+              "duration_ms": 219000,
+              "cues": [
+                {
+                  "title": "I Want It That Way",
+                  "artist": "Backstreet Boys"
+                }
+              ]
+            }
+          ],
+          "mix": {
+            "id": "C-dvTjK_07c",
+            "duration_ms": 246000,
+            "cues": [
+              {
+                "title": "DJ Got Us Fallin’ in Love",
+                "artist": "Usher ft. Pitbull"
+              }
+            ]
+          }
+        },
+        {
+          "source": "Bilibili",
+          "tracks": [
+            {
+              "id": "BV1aJ4m1g7qp",
+              "duration_ms": 309759,
+              "cues": [
+                {
+                  "title": "世界は恋に落ちている",
+                  "artist": "CHiCO with HoneyWorks"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "blues",
+      "name": "佛罗里达蓝调",
+      "cover": "covers/blues.png",
+      "programs": [
+        {
+          "source": "YouTube",
+          "tracks": [
+            {
+              "id": "4fk2prKnYnI",
+              "duration_ms": 402000,
+              "cues": [
+                {
+                  "title": "The Thrill Is Gone · Montreux 1993",
+                  "artist": "B. B. King"
+                }
+              ]
+            },
+            {
+              "id": "oica5jG7FpU",
+              "duration_ms": 329000,
+              "cues": [
+                {
+                  "title": "The Thrill Is Gone",
+                  "artist": "B. B. King"
+                }
+              ]
+            }
+          ],
+          "mix": {
+            "id": "4fk2prKnYnI",
+            "duration_ms": 402000,
+            "cues": [
+              {
+                "title": "The Thrill Is Gone · Montreux 1993",
+                "artist": "B. B. King"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "honey",
+      "name": "蜂蜜电台",
+      "cover": "covers/honey.png",
+      "programs": [
+        {
+          "source": "YouTube",
+          "tracks": [
+            {
+              "id": "PRpiBpDy7MQ",
+              "duration_ms": 512000,
+              "cues": [
+                {
+                  "title": "American Pie",
+                  "artist": "Don McLean"
+                }
+              ]
+            },
+            {
+              "id": "A_MjCqQoLLA",
+              "duration_ms": 490000,
+              "cues": [
+                {
+                  "title": "Hey Jude",
+                  "artist": "The Beatles"
+                }
+              ]
+            }
+          ],
+          "mix": {
+            "id": "PRpiBpDy7MQ",
+            "duration_ms": 512000,
+            "cues": [
+              {
+                "title": "American Pie",
+                "artist": "Don McLean"
+              }
+            ]
+          }
+        },
+        {
+          "source": "Bilibili",
+          "tracks": [
+            {
+              "id": "BV1qo4y1e7xR",
+              "duration_ms": 232234,
+              "cues": [
+                {
+                  "title": "我不曾忘记",
+                  "artist": "2023 原神新春会"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "local": []
+}

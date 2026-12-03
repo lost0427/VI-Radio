@@ -1,20 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod desktop;
+mod library;
+mod player;
 
 use gpui_kit::{prelude::*, *};
+use library::{Library, Source};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 
-const NAMES: [&str; 5] = [
-    "自由灵魂经典",
-    "情感 98.3",
-    "闪电FM",
-    "佛罗里达蓝调",
-    "蜂蜜电台",
-];
 const COVERS: [&[u8]; 5] = [
     include_bytes!("../assets/covers/liberty.png"),
     include_bytes!("../assets/covers/emotion.png"),
@@ -48,16 +44,23 @@ struct Overlay {
     message: String,
     moved: Instant,
     direction: f32,
+    library: Library,
+    stations: Vec<usize>,
+    source: Source,
+    mix: bool,
+    gugu: bool,
+    volume: u8,
+    player: Option<player::Player>,
+    active: Option<(usize, usize)>,
+    song: String,
 }
 
-fn artwork(bytes: &[u8]) -> Arc<RenderImage> {
-    let mut im = image::load_from_memory(bytes)
-        .expect("station artwork")
-        .into_rgba8();
+fn artwork(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut im = image::load_from_memory(bytes).ok()?.into_rgba8();
     for pixel in im.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Arc::new(RenderImage::new(vec![image::Frame::new(im)]))
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(im)])))
 }
 
 impl Overlay {
@@ -68,6 +71,30 @@ impl Overlay {
         let background = desktop::backdrop(area, 16.);
         let hwnd = desktop::hwnd(window);
         let mut message = String::new();
+        let dir = library::home_dir();
+        let library = Library::load(&dir).unwrap_or_else(|e| {
+            message = format!("节目表读取失败 · {e}");
+            Library::parse(include_str!("../assets/library.json"), &dir).expect("bundled library")
+        });
+        let covers = library
+            .stations
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                std::fs::read(&s.cover)
+                    .ok()
+                    .and_then(|bytes| artwork(&bytes))
+                    .unwrap_or_else(|| artwork(COVERS[i % COVERS.len()]).unwrap())
+            })
+            .collect();
+        let stations: Vec<_> = library
+            .stations
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.tracks(Source::YouTube, false).is_some())
+            .map(|(i, _)| i)
+            .collect();
+        let initial = stations.len().saturating_sub(1).min(2);
         match desktop::install(hwnd, "alt-shift-r") {
             Ok(rx) => cx
                 .spawn_in(window, async move |view, cx| {
@@ -86,19 +113,39 @@ impl Overlay {
         desktop::show(hwnd, area);
         window.set_window_title("VI-Radio");
         window.focus(&focus, cx);
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                if view.update_in(cx, |view, w, cx| view.tick(w, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
             focus,
             visible: true,
             previous: owner,
             area,
             background,
-            covers: COVERS.iter().map(|b| artwork(b)).collect(),
+            covers,
             mode: 1,
-            selected: [0, 2, 0],
+            selected: [0, initial, 0],
             status_page: 0,
             message,
             moved: Instant::now(),
             direction: 0.,
+            library,
+            stations,
+            source: Source::YouTube,
+            mix: false,
+            gugu: false,
+            volume: 60,
+            player: None,
+            active: None,
+            song: String::new(),
         }
     }
 
@@ -121,12 +168,88 @@ impl Overlay {
     }
 
     fn count(&self) -> usize {
-        [CONTROLS.len(), self.covers.len(), 0][self.mode]
+        [
+            CONTROLS.len(),
+            self.stations.len(),
+            self.library.local.len(),
+        ][self.mode]
+    }
+
+    fn tick(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let mut finished = false;
+        if let Some(p) = &self.player {
+            loop {
+                match p.events.try_recv() {
+                    Ok(e) => {
+                        match e.event.as_str() {
+                            "cue" => self.song = e.text,
+                            "ended" => finished = true,
+                            "error" => {
+                                self.message = e.text;
+                                finished = true;
+                            }
+                            _ => {}
+                        }
+                        if self.visible {
+                            cx.notify();
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        finished = true;
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        if finished {
+            self.active = None;
+            self.player = None;
+            cx.notify();
+        }
+    }
+
+    fn activate(&mut self) {
+        let i = self.selected[self.mode];
+        self.message.clear();
+        if self.mode == 0 || self.count() == 0 {
+            return;
+        }
+        self.player = None;
+        if self.active.take() == Some((self.mode, i)) {
+            return;
+        }
+        let request = if self.mode == 1 {
+            let s = &self.library.stations[self.stations[i]];
+            player::request(
+                s.tracks(self.source, self.mix).unwrap(),
+                self.library.epoch_ms,
+                self.gugu,
+                serde_json::json!({}),
+                self.volume,
+            )
+        } else {
+            let t = &self.library.local[i];
+            if !t.path.is_file() {
+                self.message = format!("找不到文件 · {}", t.path.display());
+                return;
+            }
+            player::local_request(t, self.volume)
+        };
+        match player::Player::start(&library::home_dir(), request) {
+            Ok(p) => {
+                self.player = Some(p);
+                self.active = Some((self.mode, i));
+                self.song = "正在连接…".into();
+            }
+            Err(e) => self.message = format!("无法启动音频 · {e}"),
+        }
     }
 
     fn step(&mut self, delta: isize) {
         let n = self.count();
         if n > 0 {
+            self.message.clear();
             self.selected[self.mode] =
                 (self.selected[self.mode] as isize + delta).rem_euclid(n as isize) as usize;
             self.direction = delta.signum() as f32;
@@ -142,6 +265,7 @@ impl Overlay {
             "left" => self.step(-1),
             "right" => self.step(1),
             "tab" => self.status_page = (self.status_page + 1) % 3,
+            "space" if !event.is_held => self.activate(),
             _ => return,
         }
         cx.notify();
@@ -268,12 +392,16 @@ impl Render for Overlay {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |v, _, _, cx| {
-                        v.step(offset);
+                        if offset == 0 {
+                            v.activate();
+                        } else {
+                            v.step(offset);
+                        }
                         cx.notify();
                     }),
                 );
             tile = if self.mode == 1 {
-                tile.child(img(self.covers[i].clone()).size_full())
+                tile.child(img(self.covers[self.stations[i]].clone()).size_full())
             } else {
                 tile.child(
                     div()
@@ -282,27 +410,63 @@ impl Render for Overlay {
                         .items_center()
                         .justify_center()
                         .bg(rgba(0x201d27e8))
-                        .child(caption(ICONS[i], 48. * s)),
+                        .child(caption(
+                            if self.mode == 0 { ICONS[i] } else { "♫" },
+                            48. * s,
+                        )),
                 )
             };
             root = root.child(tile);
         }
         let name = match self.mode {
             0 => CONTROLS[selected],
-            1 => NAMES[selected],
-            _ => "本地点播",
+            1 => self
+                .stations
+                .get(selected)
+                .map(|i| self.library.stations[*i].name.as_str())
+                .unwrap_or("没有可用电台"),
+            _ => self
+                .library
+                .local
+                .get(selected)
+                .map(|t| t.title.as_str())
+                .unwrap_or("本地点播"),
         };
         let detail = if !self.message.is_empty() {
             self.message.as_str()
+        } else if self.active == Some((self.mode, selected)) {
+            &self.song
         } else if self.mode == 1 {
             "已关闭"
         } else if self.mode == 2 {
-            "尚未添加曲目"
+            self.library
+                .local
+                .get(selected)
+                .map(|t| t.artist.as_str())
+                .unwrap_or("请在 library.json 的 local 中添加曲目")
         } else {
             ""
         };
         root = root
-            .child(panel(mid + 325., 72., 280., 45., s).child(caption("空格  打开", 23. * s)))
+            .child(
+                panel(mid + 325., 72., 280., 45., s)
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, cx| {
+                            v.activate();
+                            cx.notify();
+                        }),
+                    )
+                    .child(caption(
+                        if self.active == Some((self.mode, selected)) {
+                            "空格  关闭"
+                        } else {
+                            "空格  打开"
+                        },
+                        23. * s,
+                    )),
+            )
             .child(
                 panel(mid - 135., 161., 270., 35., s)
                     .flex()
@@ -332,7 +496,7 @@ impl Render for Overlay {
                     .flex_col()
                     .items_center()
                     .child(caption(name, 34. * s))
-                    .child(caption(detail, 21. * s)),
+                    .children(detail.lines().map(|line| caption(line, 21. * s))),
             );
         root
     }
