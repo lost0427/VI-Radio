@@ -332,11 +332,11 @@ impl Overlay {
                 .flex_col()
                 .gap(px(10. * s))
                 .child(
-                    div()
-                        .text_size(px(78. * s))
-                        .text_color(rgb(0xf5b4d4))
-                        .mb(px(40. * s))
-                        .child("VI"),
+                    img(self.menu_mark.clone())
+                        .w(px(134. * s))
+                        .h(px(102. * s))
+                        .mt(px(10. * s))
+                        .mb(px(62. * s)),
                 );
             for (i, label) in GROUPS.iter().enumerate() {
                 nav = nav.child(
@@ -345,8 +345,22 @@ impl Overlay {
                         .px(px(18. * s))
                         .flex()
                         .items_center()
+                        .gap(px(12. * s))
                         .cursor_pointer()
-                        .when(i == g, |d| d.bg(rgb(0xf4f2f3)).text_color(rgb(0x201e23)))
+                        .when(i == g, |d| {
+                            d.bg(linear_gradient(
+                                90.,
+                                linear_color_stop(rgb(0xfafafa), 0.),
+                                linear_color_stop(rgb(0xabaaac), 1.),
+                            ))
+                            .text_color(rgb(0x201e23))
+                        })
+                        .child(div().font_family("Segoe Fluent Icons").child(
+                            [
+                                "\u{e790}", "\u{e765}", "\u{e8d6}", "\u{e7f4}", "\u{e774}",
+                                "\u{e777}",
+                            ][i],
+                        ))
                         .child(*label)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -362,12 +376,21 @@ impl Overlay {
         page = page
             .bg(linear_gradient(
                 32.,
-                linear_color_stop(rgba(0x36243ff2), 0.),
-                linear_color_stop(rgba(0x95538bf5), 1.),
+                linear_color_stop(rgb(0x41294e), 0.),
+                linear_color_stop(rgb(0x905387), 1.),
             ))
             .p(px(36. * s))
             .flex()
             .flex_col()
+            .child(
+                img(self.palms.clone())
+                    .absolute()
+                    .bottom(px(0.))
+                    .right(px(0.))
+                    .w(px(750. * s))
+                    .h(px(542. * s))
+                    .opacity(0.47),
+            )
             .child(
                 div()
                     .text_size(px(34. * s))
@@ -417,6 +440,12 @@ impl Overlay {
             } else {
                 value.clone()
             };
+            let level = match (g, i) {
+                (0, 0) => Some((self.prefs.scale as f32 - 65.) / 75.),
+                (0, 1) => Some(self.prefs.blur as f32 / 48.),
+                (2, 0) => Some(self.prefs.volume as f32 / 100.),
+                _ => None,
+            };
             list = list.child(
                 div()
                     .h(px(54. * s))
@@ -436,7 +465,27 @@ impl Overlay {
                         .text_color(rgb(0x211b23))
                     })
                     .child(*label)
-                    .child(div().max_w(relative(0.68)).truncate().child(displayed))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(20. * s))
+                            .max_w(relative(0.68))
+                            .when_some(level, |d, fraction| {
+                                d.child(
+                                    div()
+                                        .w(px(175. * s))
+                                        .h(px(11. * s))
+                                        .border_1()
+                                        .border_color(rgb(0x392c3c))
+                                        .bg(rgb(0x675469))
+                                        .child(
+                                            div().h_full().w(relative(fraction)).bg(rgb(0xec88aa)),
+                                        ),
+                                )
+                            })
+                            .child(div().truncate().child(displayed)),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |v, _, w, cx| {
@@ -468,7 +517,7 @@ impl Overlay {
         };
         page.child(tabs)
             .child(
-                div().flex().gap(px(95. * s)).child(list).child(
+                div().flex().gap(px(190. * s)).child(list).child(
                     div()
                         .w(relative(0.36))
                         .flex()
