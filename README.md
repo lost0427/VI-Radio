@@ -1,2 +1,34 @@
 # VI-Radio
-A GTA VI-inspired desktop radio wheel & system control HUD built with Rust and GPUI
+Windows desktop radio and system controls built with Rust and GPUI Kit. Five local station covers, a shared UTC broadcast clock and a local audio library.
+
+## Run on Windows
+
+Install the Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Put FFmpeg (including `ffplay.exe`) and the standalone `yt-dlp.exe` on PATH. The Windows `curl.exe` handles proxied media and updates. For the optional GuguPlayer resolver, run `./scripts/install-gugu.ps1` with Python installed. GuguPlayer updates also use Git.
+
+```powershell
+cargo run --locked --release --bin vi-radio
+```
+
+Use **Alt+Shift+R** to bring up the overlay, up/down to switch modes, left/right to select, Space to confirm, and Tab to cycle system information. Esc or a click on the central background returns to the previous window while playback continues. Open settings from the first tile in computer mode. The default settings keys are Page Up/Down for categories and Delete for resetting one item.
+
+## Program files
+
+On first launch the app creates `%APPDATA%/VI-Radio/library.json` and local cover images. Paths in the library are relative to that folder. A station program identifies its source (`YouTube` or `Bilibili`), track durations in milliseconds and track title/artist cues. The first cue starts at zero. An optional `mix` uses one long recording with multiple cues. The bundled programs use the actual cuts of their configured videos. Platform-specific edits can have different schedules.
+
+Add entries to the top-level `local` array and restart to reload the library.
+
+```json
+{"path":"music/night-drive.flac","title":"Night Drive","artist":"Example Artist"}
+```
+
+Preferences are in `settings.json`. Set `VI_RADIO_HOME` to use a separate data directory. Proxy passwords use Windows Credential Manager. In **Updates**, configure the release repository as `owner/repository`. Software releases use a semantic version tag and a `vi-radio.exe` asset with a GitHub SHA-256 digest. A verified software update is installed after the application exits.
+
+## Verify playback
+
+```powershell
+cargo test --locked --no-default-features
+```
+
+These tests cover broadcast boundaries, PCM gain, update integrity and native local playback. The playback test uses FFmpeg and a dummy audio device. Wi-Fi, Bluetooth and system mute use Windows APIs. Airplane mode, energy saver, night light and Do Not Disturb currently open their respective Windows Settings pages.
+
+Station cover artwork comes from the supplied reference. Brand outlines are derived from [Simple Icons](https://simpleicons.org/).
