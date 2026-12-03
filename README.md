@@ -3,11 +3,19 @@ Windows desktop radio and system controls built with Rust and GPUI Kit. Five loc
 
 ## Run on Windows
 
+Extract the Windows ZIP and launch `VI-Radio/vi-radio.exe`. The package includes FFmpeg, ffplay and standalone yt-dlp. Its optional GuguPlayer installer is next to the executable.
+
+## Build from source
+
 Install the Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Put FFmpeg (including `ffplay.exe`) and the standalone `yt-dlp.exe` on PATH. The Windows `curl.exe` handles proxied media and updates. For the optional GuguPlayer resolver, run `./scripts/install-gugu.ps1` with Python installed. GuguPlayer updates also use Git.
 
 ```powershell
 cargo run --locked --release --bin vi-radio
 ```
+
+Run `./scripts/package.ps1` after a release build to create `target/VI-Radio-Windows-x64.zip`. To package an already compiled Windows binary, pass its path with `-App`.
+
+Alternatively, build from WSL with Rust, `gcc-mingw-w64-x86-64-posix`, `g++-mingw-w64-x86-64-posix`, and the Windows SDK installed. Run `rustup target add x86_64-pc-windows-gnu` and `bash scripts/build-windows.sh` from the checkout. This builds Cargo's host tools on Linux and embeds DirectX shaders compiled by the Windows SDK. The resulting Windows executable is in `target/release`.
 
 Use **Alt+Shift+R** to bring up the overlay, up/down to switch modes, left/right to select, Space to confirm, and Tab to cycle system information. Esc or a click on the central background returns to the previous window while playback continues. Open settings from the first tile in computer mode. The default settings keys are Page Up/Down for categories and Delete for resetting one item.
 
