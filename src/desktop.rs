@@ -1,3 +1,4 @@
+use crate::tray::{self, Action};
 use gpui_kit::{App, RenderImage, Window};
 use image::{Frame, RgbaImage};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -5,15 +6,20 @@ use std::{
     io,
     mem::size_of,
     ptr,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::*,
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
-static TOGGLE: OnceLock<async_channel::Sender<()>> = OnceLock::new();
+static ACTIONS: OnceLock<async_channel::Sender<Action>> = OnceLock::new();
+static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
+pub static PLAYING: AtomicBool = AtomicBool::new(false);
 const HOTKEY: i32 = 81;
 
 pub fn hwnd(window: &Window) -> HWND {
@@ -34,18 +40,47 @@ unsafe extern "system" fn messages(
     _: usize,
     _: usize,
 ) -> LRESULT {
-    if msg == WM_HOTKEY && wp == HOTKEY as usize {
-        if let Some(tx) = TOGGLE.get() {
-            let _ = tx.try_send(());
+    let action = match msg {
+        WM_HOTKEY if wp == HOTKEY as usize => Some(Action::Toggle),
+        tray::CALLBACK => match lp as u32 & 0xffff {
+            NIN_SELECT | WM_LBUTTONUP | 0x401 => Some(Action::Show),
+            WM_CONTEXTMENU | WM_RBUTTONUP => {
+                let mut position = POINT {
+                    x: wp as i16 as i32,
+                    y: (wp >> 16) as i16 as i32,
+                };
+                if lp as u32 == WM_RBUTTONUP || position.x == -1 && position.y == -1 {
+                    unsafe {
+                        GetCursorPos(&mut position);
+                    }
+                }
+                tray::popup(w, position, PLAYING.load(Ordering::Relaxed))
+            }
+            _ => None,
+        },
+        WM_NCDESTROY => {
+            tray::remove(w);
+            unsafe {
+                UnregisterHotKey(w, HOTKEY);
+            }
+            return unsafe { DefSubclassProc(w, msg, wp, lp) };
         }
-        return 0;
+        msg if msg != 0 && TASKBAR_CREATED.get() == Some(&msg) => {
+            let _ = tray::add(w);
+            None
+        }
+        _ => return unsafe { DefSubclassProc(w, msg, wp, lp) },
+    };
+    if let (Some(action), Some(tx)) = (action, ACTIONS.get()) {
+        let _ = tx.try_send(action);
     }
-    unsafe { DefSubclassProc(w, msg, wp, lp) }
+    0
 }
 
-pub fn install(w: HWND) -> io::Result<async_channel::Receiver<()>> {
-    let (tx, rx) = async_channel::bounded(1);
+pub fn install(w: HWND) -> io::Result<async_channel::Receiver<Action>> {
+    let (tx, rx) = async_channel::unbounded();
     unsafe {
+        let _ = TASKBAR_CREATED.set(RegisterWindowMessageW(windows_sys::w!("TaskbarCreated")));
         if SetWindowSubclass(w, Some(messages), 1, 0) == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -56,7 +91,7 @@ pub fn install(w: HWND) -> io::Result<async_channel::Receiver<()>> {
             (style as u32 & !WS_OVERLAPPEDWINDOW | WS_POPUP) as i32,
         );
     }
-    let _ = TOGGLE.set(tx);
+    let _ = ACTIONS.set(tx);
     Ok(rx)
 }
 

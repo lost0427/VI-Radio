@@ -238,8 +238,7 @@ impl Overlay {
                     _ => setting!(mix, !self.prefs.mix),
                 }
                 if self.active.is_some_and(|(m, _)| m == 1) {
-                    self.active = None;
-                    self.player = None;
+                    self.stop_playback();
                 }
                 self.stations = self
                     .library

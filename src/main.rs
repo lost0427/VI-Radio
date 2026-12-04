@@ -3,6 +3,7 @@ mod desktop;
 use vi_radio::{COVERS, library, player, preferences};
 mod settings_view;
 mod system;
+mod tray;
 
 use gpui_kit::{prelude::*, *};
 use library::Library;
@@ -138,9 +139,11 @@ impl Overlay {
         match desktop::install(hwnd) {
             Ok(rx) => cx
                 .spawn_in(window, async move |view, cx| {
-                    while rx.recv().await.is_ok() {
+                    while let Ok(action) = rx.recv().await {
                         if view
-                            .update_in(cx, |view, window, cx| view.toggle(window, cx))
+                            .update_in(cx, |view, window, cx| {
+                                view.desktop_action(action, window, cx)
+                            })
                             .is_err()
                         {
                             break;
@@ -152,6 +155,9 @@ impl Overlay {
         }
         if let Err(e) = desktop::register(hwnd, &prefs.keys[0]) {
             message = format!("全局快捷键注册失败 · {e}");
+        }
+        if let Err(e) = tray::add(hwnd) {
+            message = e.to_string();
         }
         desktop::show(window, area, cx);
         window.set_window_title("VI-Radio");
@@ -202,6 +208,49 @@ impl Overlay {
             overlay.check_updates(false);
         }
         overlay
+    }
+
+    fn desktop_action(
+        &mut self,
+        action: tray::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            tray::Action::Toggle => self.toggle(window, cx),
+            tray::Action::Show | tray::Action::Settings => {
+                if !self.visible {
+                    self.toggle(window, cx);
+                } else {
+                    desktop::show(window, self.area, cx);
+                    window.focus(&self.focus, cx);
+                }
+                if matches!(action, tray::Action::Settings) {
+                    self.message.clear();
+                    self.settings = Some(settings_view::Settings::default());
+                }
+            }
+            tray::Action::Stop => {
+                self.stop_playback();
+                self.message.clear();
+            }
+            tray::Action::Quit => self.quit(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn stop_playback(&mut self) {
+        self.active = None;
+        self.player = None;
+        self.song.clear();
+        desktop::PLAYING.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn quit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.stop_playback();
+        self.monitor = None;
+        tray::remove(desktop::hwnd(window));
+        cx.quit();
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -333,8 +382,7 @@ impl Overlay {
             }
         }
         if finished {
-            self.active = None;
-            self.player = None;
+            self.stop_playback();
             cx.notify();
         }
     }
@@ -354,8 +402,9 @@ impl Overlay {
         if self.count() == 0 {
             return;
         }
-        self.player = None;
-        if self.active.take() == Some((self.mode, i)) {
+        let was_active = self.active == Some((self.mode, i));
+        self.stop_playback();
+        if was_active {
             return;
         }
         let request = if self.mode == 1 {
@@ -382,6 +431,7 @@ impl Overlay {
                     self.save_prefs();
                 }
                 self.player = Some(p);
+                desktop::PLAYING.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.active = Some((self.mode, i));
                 self.song = "正在连接…".into();
             }
@@ -781,6 +831,25 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--audio-worker") {
         std::process::exit(vi_radio::audio::worker());
     }
+    let _instance = match tray::acquire_instance() {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return,
+        Err(error) => {
+            let text: Vec<_> = format!("无法检查运行状态：{error}")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    windows_sys::w!("VI-Radio"),
+                    0x10,
+                );
+            }
+            return;
+        }
+    };
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         let monitor = unsafe {
