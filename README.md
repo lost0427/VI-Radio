@@ -13,7 +13,7 @@ Install the Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows S
 cargo run --locked --release --bin vi-radio
 ```
 
-Run `./scripts/package.ps1` after a release build to create `target/VI-Radio-Windows-x64.zip`. To package an already compiled Windows binary, pass its path with `-App`.
+Build the compact FFmpeg and SDL tools with `bash scripts/build-audio-tools.sh` in WSL (MinGW, make and pkg-config). Run `./scripts/package.ps1` after a release build to create `target/VI-Radio-Windows-x64.zip`. To package an already compiled Windows binary, pass its path with `-App`. To bundle another FFmpeg distribution, pass its executable with `-Ffmpeg`.
 
 Alternatively, build from WSL with Rust, `gcc-mingw-w64-x86-64-posix`, `g++-mingw-w64-x86-64-posix`, and the Windows SDK installed. Run `rustup target add x86_64-pc-windows-gnu` and `bash scripts/build-windows.sh` from the checkout. This builds Cargo's host tools on Linux and embeds DirectX shaders compiled by the Windows SDK. The resulting Windows executable is in `target/release`.
 
@@ -41,6 +41,6 @@ Preferences are in `settings.json`. Set `VI_RADIO_HOME` to use a separate data d
 cargo test --locked --no-default-features
 ```
 
-These tests cover broadcast boundaries, PCM gain, update integrity and native local playback. The playback test uses FFmpeg and a dummy audio device. Wi-Fi, Bluetooth and system mute use Windows APIs. On Windows 11 the other four switches operate the corresponding Settings control using UI Automation and wait for Windows to confirm the change. The energy saver tile toggles “Always use energy saver”. Windows policies or differences between OS builds can make a control unavailable.
+These tests cover broadcast boundaries, PCM gain, update integrity and native local playback. The playback test uses FFmpeg and a dummy audio device. The seven computer controls are sampled together by Rust while the overlay is visible. Wi-Fi, Bluetooth and system mute use Windows APIs directly. On Windows 11 the other four switches operate the corresponding Settings control using UI Automation and wait for Windows to confirm the change. The energy saver tile toggles “Always use energy saver”. Windows policies or differences between OS builds can make a control unavailable.
 
 The catalog includes 22 supplied station logos and two station-name covers. Brand outlines are derived from [Simple Icons](https://simpleicons.org/).

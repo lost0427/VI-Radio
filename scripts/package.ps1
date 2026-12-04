@@ -1,11 +1,11 @@
 param(
     [string]$App = "$PSScriptRoot/../target/release/vi-radio.exe",
-    [string]$Ffmpeg = (Get-Command ffmpeg.exe -ErrorAction Stop).Source
+    [string]$Ffmpeg = "$PSScriptRoot/../target/audio-tools/bin/ffmpeg.exe"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $appFile = Get-Item -LiteralPath $App
-$bin = Split-Path $Ffmpeg
+$bin = Split-Path (Get-Item -LiteralPath $Ffmpeg -ErrorAction Stop).FullName
 $targetDir = Join-Path $root 'target'
 $null = New-Item -ItemType Directory -Force $targetDir
 $stage = New-Item -ItemType Directory -Path (Join-Path $targetDir ("package-" + [guid]::NewGuid()))
@@ -20,6 +20,10 @@ try {
     foreach ($name in 'LICENSE','README.txt') {
         $file = Join-Path (Split-Path $bin) $name
         if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination (Join-Path $bundle.FullName "FFmpeg-$name") }
+    }
+    foreach ($name in 'SDL-LICENSE.txt','MinGW-LICENSE.txt') {
+        $license = Join-Path (Split-Path $bin) $name
+        if (Test-Path -LiteralPath $license) { Copy-Item -LiteralPath $license -Destination $bundle.FullName }
     }
     $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest'
     $asset = $release.assets | Where-Object name -eq 'yt-dlp.exe'
