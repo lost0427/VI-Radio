@@ -153,7 +153,7 @@ impl Overlay {
         if let Err(e) = desktop::register(hwnd, &prefs.keys[0]) {
             message = format!("全局快捷键注册失败 · {e}");
         }
-        desktop::show(hwnd, area);
+        desktop::show(window, area, cx);
         window.set_window_title("VI-Radio");
         window.focus(&focus, cx);
         cx.spawn_in(window, async move |view, cx| {
@@ -224,7 +224,7 @@ impl Overlay {
             self.background = desktop::backdrop(self.area, self.prefs.blur as f32);
             self.opened = Instant::now();
             self.live = self.prefs.blur_mode != 1 && desktop::exclude_capture(w, true);
-            desktop::show(w, self.area);
+            desktop::show(window, self.area, cx);
             window.focus(&self.focus, cx);
         }
         self.visible = !self.visible;
@@ -301,7 +301,7 @@ impl Overlay {
                 Err(e) => self.message = format!("系统开关 · {e}"),
             }
             if self.visible {
-                desktop::show(desktop::hwnd(w), self.area);
+                desktop::show(w, self.area, cx);
                 w.focus(&self.focus, cx);
             }
             cx.notify();
@@ -783,7 +783,12 @@ fn main() {
     }
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
+        let monitor = unsafe {
+            use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+            MonitorFromWindow(desktop::foreground(), MONITOR_DEFAULTTONEAREST)
+        };
         let opts = WindowOptions {
+            display_id: Some(DisplayId::new(monitor as u64)),
             titlebar: None,
             show: false,
             focus: false,

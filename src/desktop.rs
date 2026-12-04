@@ -1,4 +1,4 @@
-use gpui_kit::{RenderImage, Window};
+use gpui_kit::{App, RenderImage, Window};
 use image::{Frame, RgbaImage};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -128,8 +128,22 @@ pub fn monitor(owner: HWND) -> RECT {
     }
 }
 
-pub fn show(w: HWND, area: RECT) {
+pub fn show(window: &mut Window, area: RECT, cx: &mut App) {
+    let w = hwnd(window);
     unsafe {
+        let dest = MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST);
+        if MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) != dest {
+            // Let WM_DPICHANGED apply its suggested bounds before sizing the overlay.
+            SetWindowPos(
+                w,
+                ptr::null_mut(),
+                area.left,
+                area.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
         SetWindowPos(
             w,
             HWND_TOPMOST,
@@ -141,6 +155,8 @@ pub fn show(w: HWND, area: RECT) {
         );
         SetForegroundWindow(w);
     }
+    // Native placement can deliver resize notifications while GPUI is building or updating the view.
+    window.bounds_changed(cx);
 }
 
 pub fn hide(w: HWND, previous: HWND) {
