@@ -156,7 +156,7 @@ pub fn check(p: &Prefs, manual: bool) -> String {
         .filter(|&i| if manual { i == 0 } else { p.auto[i] })
         .map(|i| update(p, i, manual, &network).unwrap_or_else(|e| e.to_string()))
         .collect::<Vec<_>>()
-        .join(" · ")
+        .join("\n")
 }
 
 #[cfg(test)]

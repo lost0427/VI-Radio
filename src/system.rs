@@ -62,7 +62,7 @@ impl Drop for Monitor {
     }
 }
 
-pub fn control(i: usize) -> Receiver<Result<(usize, bool), String>> {
+pub fn control(i: usize) -> Receiver<Result<bool, String>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let name = [
@@ -80,9 +80,7 @@ pub fn control(i: usize) -> Receiver<Result<(usize, bool), String>> {
             .map_err(|e| e.to_string())
             .and_then(|o| {
                 if o.status.success() {
-                    serde_json::from_slice::<bool>(&o.stdout)
-                        .map(|value| (i, value))
-                        .map_err(|e| e.to_string())
+                    serde_json::from_slice::<bool>(&o.stdout).map_err(|e| e.to_string())
                 } else {
                     Err(String::from_utf8_lossy(&o.stderr)
                         .lines()
@@ -96,24 +94,33 @@ pub fn control(i: usize) -> Receiver<Result<(usize, bool), String>> {
     rx
 }
 
+const STATE_KEYS: [&str; 8] = [
+    "",
+    "wifi",
+    "bluetooth",
+    "airplane",
+    "energy",
+    "night",
+    "quiet",
+    "mute",
+];
+
+pub fn set_state(data: &mut Value, i: usize, enabled: bool) {
+    data[STATE_KEYS[i]] = enabled.into();
+}
+
 pub fn state(data: &Value, i: usize) -> Option<bool> {
+    let value = data.get(*STATE_KEYS.get(i)?)?;
+    if let Some(enabled) = value.as_bool() {
+        return Some(enabled);
+    }
     match i {
-        1 | 2 => data[if i == 1 { "wifi" } else { "bluetooth" }]
-            .as_str()
-            .and_then(|s| match s {
-                "On" => Some(true),
-                "Off" => Some(false),
-                _ => None,
-            }),
-        3 => data["airplane"].as_i64().map(|v| v != 0),
-        4 => data["energy"].as_str().and_then(|v| match v {
+        3 => value.as_i64().map(|v| v != 0),
+        1 | 2 | 4 => value.as_str().and_then(|v| match v {
             "On" => Some(true),
             "Off" | "Disabled" => Some(false),
             _ => None,
         }),
-        5 => data["night"].as_bool(),
-        6 => data["quiet"].as_bool(),
-        7 => data["mute"].as_bool(),
         _ => None,
     }
 }

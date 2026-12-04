@@ -32,7 +32,7 @@ pub fn binding(k: &Keystroke) -> String {
 impl Overlay {
     pub fn save_prefs(&mut self) {
         if let Err(e) = self.prefs.save() {
-            self.message = format!("保存失败 · {e}");
+            self.message = format!("保存失败：{e}");
         }
     }
     fn group(&mut self, i: usize, detail: bool) {
@@ -43,6 +43,13 @@ impl Overlay {
             edit: None,
         });
         self.message.clear();
+    }
+    fn open_menu_item(&mut self, i: usize, w: &Window, cx: &mut Context<Self>) {
+        if i == GROUPS.len() {
+            self.quit(w, cx);
+        } else {
+            self.group(i, true);
+        }
     }
     pub fn settings_key(
         &mut self,
@@ -65,11 +72,7 @@ impl Overlay {
                     self.save_prefs();
                 }
             } else if e.keystroke.key == "enter" {
-                let val = buf.trim().to_string();
-                if self.store_text(g, r, val) {
-                    self.settings.as_mut().unwrap().edit = None;
-                    self.save_prefs();
-                }
+                self.save_edit();
             } else if e.keystroke.key == "backspace" {
                 buf.pop();
             } else if e.keystroke.modifiers.control && e.keystroke.key == "v" {
@@ -84,10 +87,11 @@ impl Overlay {
             return;
         }
         if !st.detail {
+            let count = GROUPS.len() + 1;
             match action {
-                Some(1) => self.group((g + 5) % 6, false),
-                Some(2) => self.group((g + 1) % 6, false),
-                Some(5) => self.group(g, true),
+                Some(1) => self.group((g + count - 1) % count, false),
+                Some(2) => self.group((g + 1) % count, false),
+                Some(5) if !e.is_held => self.open_menu_item(g, w, cx),
                 Some(6) => self.settings = None,
                 _ => {}
             }
@@ -113,7 +117,7 @@ impl Overlay {
         if val == self.prefs.keys[row] {
             return true;
         }
-        if self.prefs.keys.iter().any(|s| s == val) {
+        if self.prefs.keys.iter().any(|s| s == val) || (row != 5 && val == "enter") {
             self.message = "快捷键已被其他操作使用".into();
             return false;
         }
@@ -127,6 +131,16 @@ impl Overlay {
         self.message.clear();
         true
     }
+    fn save_edit(&mut self) {
+        let st = self.settings.as_ref().unwrap();
+        if let Some(val) = &st.edit {
+            if self.store_text(st.group, st.row, val.trim().to_string()) {
+                self.settings.as_mut().unwrap().edit = None;
+                self.save_prefs();
+            }
+        }
+    }
+
     fn store_text(&mut self, g: usize, r: usize, val: String) -> bool {
         let valid = match (g, r) {
             (4, 1) => val.is_empty() || val.starts_with("https://"),
@@ -295,10 +309,6 @@ impl Overlay {
             }
             (5, 0..=2) => self.prefs.auto[r] = if reset { false } else { !self.prefs.auto[r] },
             (5, 4) if !reset => self.check_updates(true),
-            (5, 5) if !reset => {
-                cx.quit();
-                return;
-            }
             _ => {}
         }
         if g == 0 && r > 0 {
@@ -321,6 +331,56 @@ impl Overlay {
         let st = self.settings.as_ref().unwrap();
         let (g, r) = (st.group, st.row);
         let mut page = div().absolute().size_full().text_size(px(25. * s));
+        let mut actions = div()
+            .absolute()
+            .right(px(32. * s))
+            .bottom(px(23. * s))
+            .flex()
+            .gap(px(20. * s))
+            .text_size(px(20. * s));
+        let editing = st.edit.is_some();
+        for (action, label) in [
+            (8, "还原此项"),
+            (5, if editing { "保存" } else { "选择" }),
+            (6, if editing { "取消" } else { "返回" }),
+        ] {
+            if (action == 8 && (!st.detail || editing))
+                || (action == 5 && (!st.detail || editing && g == 1))
+            {
+                continue;
+            }
+            let key = if editing {
+                if action == 5 {
+                    "Enter".into()
+                } else {
+                    "Esc".into()
+                }
+            } else {
+                key_label(&self.prefs.keys[action])
+            };
+            actions = actions.child(
+                div()
+                    .px(px(8. * s))
+                    .cursor_pointer()
+                    .child(format!("{key}  {label}"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, _, w, cx| {
+                            match action {
+                                5 if editing => v.save_edit(),
+                                6 if editing => {
+                                    v.settings.as_mut().unwrap().edit = None;
+                                    v.message.clear();
+                                }
+                                6 if v.settings.as_ref().unwrap().detail => v.group(g, false),
+                                6 => v.settings = None,
+                                _ => v.change(1, action == 8, w, cx),
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
         if !st.detail {
             let mut nav = div()
                 .h_full()
@@ -337,7 +397,7 @@ impl Overlay {
                         .mt(px(10. * s))
                         .mb(px(62. * s)),
                 );
-            for (i, label) in GROUPS.iter().enumerate() {
+            for (i, label) in GROUPS.iter().copied().chain(["退出软件"]).enumerate() {
                 nav = nav.child(
                     div()
                         .h(px(62. * s))
@@ -357,20 +417,20 @@ impl Overlay {
                         .child(div().font_family("Segoe Fluent Icons").child(
                             [
                                 "\u{e790}", "\u{e765}", "\u{e8d6}", "\u{e7f4}", "\u{e774}",
-                                "\u{e777}",
+                                "\u{e777}", "\u{e7e8}",
                             ][i],
                         ))
-                        .child(*label)
+                        .child(label)
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |v, _, _, cx| {
-                                v.group(i, true);
+                            cx.listener(move |v, _, w, cx| {
+                                v.open_menu_item(i, w, cx);
                                 cx.notify();
                             }),
                         ),
                 );
             }
-            return page.child(nav);
+            return page.child(nav).child(actions);
         }
         page = page
             .bg(linear_gradient(
@@ -445,6 +505,19 @@ impl Overlay {
                 (2, 0) => Some(self.prefs.volume as f32 / 100.),
                 _ => None,
             };
+            let adjust = |label, delta| {
+                div().px(px(6. * s)).child(label).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, _, w, cx| {
+                        cx.stop_propagation();
+                        let st = v.settings.as_mut().unwrap();
+                        st.row = i;
+                        st.edit = None;
+                        v.change(delta, false, w, cx);
+                        cx.notify();
+                    }),
+                )
+            };
             list = list.child(
                 div()
                     .h(px(54. * s))
@@ -471,7 +544,7 @@ impl Overlay {
                             .gap(px(20. * s))
                             .max_w(relative(0.68))
                             .when_some(level, |d, fraction| {
-                                d.child(
+                                d.child(adjust("‹", -1)).child(
                                     div()
                                         .w(px(175. * s))
                                         .h(px(11. * s))
@@ -483,12 +556,16 @@ impl Overlay {
                                         ),
                                 )
                             })
-                            .child(div().truncate().child(displayed)),
+                            .child(div().truncate().child(displayed))
+                            .when(level.is_some(), |d| d.child(adjust("›", 1))),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |v, _, w, cx| {
                             let st = v.settings.as_mut().unwrap();
+                            if st.row == i && st.edit.is_some() {
+                                return;
+                            }
                             st.row = i;
                             st.edit = None;
                             v.change(1, false, w, cx);
@@ -499,8 +576,6 @@ impl Overlay {
         }
         let help = if !self.message.is_empty() {
             self.message.clone()
-        } else if st.edit.is_some() && g != 1 {
-            "Enter 保存　Esc 取消".into()
         } else {
             match (g, r) {
                 (0, 1) => "调整覆盖层下方桌面的模糊程度。",
@@ -526,18 +601,6 @@ impl Overlay {
                         .child(help),
                 ),
             )
-            .child(
-                div()
-                    .absolute()
-                    .right(px(32. * s))
-                    .bottom(px(23. * s))
-                    .text_size(px(20. * s))
-                    .child(format!(
-                        "{}  还原此项      {}  选择      {}  返回",
-                        key_label(&self.prefs.keys[8]),
-                        key_label(&self.prefs.keys[5]),
-                        key_label(&self.prefs.keys[6])
-                    )),
-            )
+            .child(actions)
     }
 }

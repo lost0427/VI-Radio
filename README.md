@@ -17,7 +17,9 @@ Run `./scripts/package.ps1` after a release build to create `target/VI-Radio-Win
 
 Alternatively, build from WSL with Rust, `gcc-mingw-w64-x86-64-posix`, `g++-mingw-w64-x86-64-posix`, and the Windows SDK installed. Run `rustup target add x86_64-pc-windows-gnu` and `bash scripts/build-windows.sh` from the checkout. This builds Cargo's host tools on Linux and embeds DirectX shaders compiled by the Windows SDK. The resulting Windows executable is in `target/release`.
 
-Use **Alt+Shift+R** to bring up the overlay, up/down to switch modes, left/right to select, Space to confirm, and Tab to cycle system information. Esc or a click on the central background returns to the previous window while playback continues. Open settings from the first tile in computer mode. The default settings keys are Page Up/Down for categories and Delete for resetting one item.
+Use **Alt+Shift+R** to show or hide the overlay. Use up/down to switch modes, left/right to browse, Space or Enter to confirm, and Tab to cycle system information. Clicking a tile activates it immediately. Esc or a click on the central background returns to the previous window while playback continues.
+
+Click the VI-Radio tray icon to show the overlay. Right-click it to show or hide the overlay, open settings, stop playback, or quit. Settings also opens from the first computer tile and has a Quit button below Updates. Page Up/Down changes categories and Delete resets the selected item. Launching the app a second time displays an information dialog and leaves playback alone.
 
 ## Program files
 

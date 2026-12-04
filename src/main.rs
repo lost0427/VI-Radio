@@ -68,7 +68,7 @@ struct Overlay {
     song: String,
     monitor: Option<system::Monitor>,
     metrics: serde_json::Value,
-    switching: Option<std::sync::mpsc::Receiver<Result<(usize, bool), String>>>,
+    switching: Option<(usize, std::sync::mpsc::Receiver<Result<bool, String>>)>,
     logo: Option<Arc<RenderImage>>,
     update_rx: Option<std::sync::mpsc::Receiver<String>>,
 }
@@ -102,12 +102,12 @@ impl Overlay {
         let mut message = String::new();
         let dir = library::home_dir();
         let prefs = preferences::Prefs::load(&dir).unwrap_or_else(|e| {
-            message = format!("设置读取失败 · {e}");
+            message = format!("设置读取失败：{e}");
             preferences::Prefs::default()
         });
         let background = desktop::backdrop(area, prefs.blur as f32);
         let library = Library::load(&dir).unwrap_or_else(|e| {
-            message = format!("节目表读取失败 · {e}");
+            message = format!("节目表读取失败：{e}");
             Library::parse(include_str!("../assets/library.json"), &dir).expect("bundled library")
         });
         let covers = library
@@ -151,10 +151,10 @@ impl Overlay {
                     }
                 })
                 .detach(),
-            Err(e) => message = format!("全局快捷键注册失败 · {e}"),
+            Err(e) => message = format!("无法接收桌面操作：{e}"),
         }
         if let Err(e) = desktop::register(hwnd, &prefs.keys[0]) {
-            message = format!("全局快捷键注册失败 · {e}");
+            message = format!("全局快捷键注册失败：{e}");
         }
         if let Err(e) = tray::add(hwnd) {
             message = e.to_string();
@@ -334,22 +334,24 @@ impl Overlay {
             self.metrics = data;
             cx.notify();
         }
-        if let Some(result) = self.switching.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some((i, result)) = self
+            .switching
+            .as_ref()
+            .and_then(|(i, rx)| Some((*i, rx.try_recv().ok()?)))
+        {
             self.switching = None;
+            let current = self.mode == 0 && self.selected[0] == i && self.settings.is_none();
             match result {
-                Ok((i, enabled)) => {
-                    if i == 5 {
-                        self.metrics["night"] = enabled.into();
+                Ok(enabled) => {
+                    system::set_state(&mut self.metrics, i, enabled);
+                    if current {
+                        self.message.clear();
                     }
-                    self.message = format!(
-                        "{} · {}",
-                        CONTROLS[i],
-                        if enabled { "已开启" } else { "已关闭" }
-                    );
                 }
-                Err(e) => self.message = format!("系统开关 · {e}"),
+                Err(e) if current => self.message = e,
+                Err(_) => {}
             }
-            if self.visible {
+            if self.visible && current {
                 desktop::show(w, self.area, cx);
                 w.focus(&self.focus, cx);
             }
@@ -394,7 +396,7 @@ impl Overlay {
             if i == 0 {
                 self.settings = Some(settings_view::Settings::default());
             } else if i > 0 && self.switching.is_none() {
-                self.switching = Some(system::control(i));
+                self.switching = Some((i, system::control(i)));
                 self.message = "正在读取系统状态…".into();
             }
             return;
@@ -419,7 +421,7 @@ impl Overlay {
         } else {
             let t = &self.library.local[i];
             if !t.path.is_file() {
-                self.message = format!("找不到文件 · {}", t.path.display());
+                self.message = format!("找不到文件：{}", t.path.display());
                 return;
             }
             player::local_request(t, self.prefs.volume)
@@ -435,7 +437,7 @@ impl Overlay {
                 self.active = Some((self.mode, i));
                 self.song = "正在连接…".into();
             }
-            Err(e) => self.message = format!("无法启动音频 · {e}"),
+            Err(e) => self.message = format!("无法启动音频：{e}"),
         }
     }
 
@@ -453,9 +455,19 @@ impl Overlay {
         }
     }
 
+    fn select_mode(&mut self, mode: usize) {
+        self.mode = mode;
+        self.message.clear();
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let binding = settings_view::binding(&event.keystroke);
-        let action = self.prefs.keys.iter().position(|k| k == &binding);
+        let action = self
+            .prefs
+            .keys
+            .iter()
+            .position(|k| k == &binding)
+            .or_else(|| (binding == "enter").then_some(5));
         if self.settings.is_some() {
             self.settings_key(event, action, window, cx);
             cx.notify();
@@ -463,8 +475,8 @@ impl Overlay {
         }
         match action {
             Some(6) => self.toggle(window, cx),
-            Some(1) => self.mode = (self.mode + 2) % 3,
-            Some(2) => self.mode = (self.mode + 1) % 3,
+            Some(1) => self.select_mode((self.mode + 2) % 3),
+            Some(2) => self.select_mode((self.mode + 1) % 3),
             Some(3) => self.step(-1),
             Some(4) => self.step(1),
             Some(7) => self.status_page = (self.status_page + 1) % 3,
@@ -599,6 +611,19 @@ fn caption(text: impl Into<String>, size: f32) -> Div {
     line.child(div().relative().child(text))
 }
 
+fn browse_arrow(label: &str, delta: isize, s: f32, cx: &Context<Overlay>) -> Div {
+    caption(label, 24. * s)
+        .px(px(6. * s))
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, _, _, cx| {
+                v.step(delta);
+                cx.notify();
+            }),
+        )
+}
+
 fn panel(x: f32, y: f32, w: f32, h: f32, s: f32) -> Div {
     div()
         .absolute()
@@ -662,7 +687,7 @@ impl Render for Overlay {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |v, _, _, cx| {
-                            v.mode = i;
+                            v.select_mode(i);
                             cx.notify();
                         }),
                     )
@@ -702,11 +727,10 @@ impl Render for Overlay {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |v, _, w, cx| {
-                        if offset == 0 {
-                            v.activate(w, cx);
-                        } else {
+                        if offset != 0 {
                             v.step(offset);
                         }
+                        v.activate(w, cx);
                         cx.notify();
                     }),
                 );
@@ -797,7 +821,7 @@ impl Render for Overlay {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(caption("‹", 24. * s))
+                    .child(browse_arrow("‹", -1, s, cx))
                     .child(
                         div()
                             .relative()
@@ -813,7 +837,7 @@ impl Render for Overlay {
                                     .bg(rgb(0xfafafa)),
                             ),
                     )
-                    .child(caption("›", 24. * s)),
+                    .child(browse_arrow("›", 1, s, cx)),
             )
             .child(
                 panel(mid - 420., 202., 840., 145., s)

@@ -266,7 +266,6 @@ impl Prefs {
                 ("GuguPlayer 自动更新", switch(self.auto[2])),
                 ("软件发布仓库", self.repository.clone()),
                 ("检查软件更新", "立即检查".into()),
-                ("退出 VI-Radio", "退出".into()),
             ],
         }
     }
