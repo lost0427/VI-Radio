@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod desktop;
+mod hardware;
 use vi_radio::{COVERS, library, player, preferences};
 mod settings_view;
 mod system;
@@ -67,6 +68,7 @@ struct Overlay {
     active: Option<(usize, usize)>,
     song: String,
     monitor: Option<system::Monitor>,
+    hardware: Option<hardware::Monitor>,
     metrics: serde_json::Value,
     switching: Option<(usize, std::sync::mpsc::Receiver<Result<bool, String>>)>,
     logo: Option<Arc<RenderImage>>,
@@ -191,6 +193,7 @@ impl Overlay {
             library,
             stations,
             live: prefs.blur_mode != 1 && desktop::exclude_capture(hwnd, true),
+            hardware: prefs.status.then(hardware::Monitor::start),
             prefs,
             settings: None,
             opened: Instant::now(),
@@ -198,7 +201,7 @@ impl Overlay {
             player: None,
             active: None,
             song: String::new(),
-            monitor: system::Monitor::start().ok(),
+            monitor: None,
             metrics: serde_json::Value::Null,
             switching: None,
             logo: None,
@@ -249,6 +252,7 @@ impl Overlay {
     fn quit(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.stop_playback();
         self.monitor = None;
+        self.hardware = None;
         tray::remove(desktop::hwnd(window));
         cx.quit();
     }
@@ -263,12 +267,16 @@ impl Overlay {
                 self.live = false;
             }
             self.monitor = None;
+            self.hardware = None;
             desktop::hide(w, self.previous);
             if let Some(bg) = self.background.take() {
                 cx.drop_image(bg, Some(window));
             }
         } else {
-            self.monitor = system::Monitor::start().ok();
+            if self.mode == 0 {
+                self.monitor = system::Monitor::start().ok();
+            }
+            self.hardware = self.prefs.status.then(hardware::Monitor::start);
             let foreground = desktop::foreground();
             if foreground != w && !foreground.is_null() {
                 self.previous = foreground;
@@ -311,12 +319,13 @@ impl Overlay {
                 desktop::exclude_capture(desktop::hwnd(w), false);
             }
         }
-        if let Some(data) = self
-            .monitor
-            .as_ref()
-            .and_then(|m| m.events.try_iter().last())
+        for data in self
+            .hardware
+            .iter()
+            .flat_map(|m| m.events.try_iter())
+            .chain(self.monitor.iter().flat_map(|m| m.events.try_iter()))
         {
-            if self.metrics["brand"] != data["brand"] {
+            if data.get("brand").is_some() && self.metrics["brand"] != data["brand"] {
                 let brand = data["brand"].as_str().unwrap_or("").to_lowercase();
                 let brands: [(&str, &[u8]); 7] = [
                     ("asus", include_bytes!("../assets/brands/asus.png")),
@@ -335,7 +344,11 @@ impl Overlay {
                     .find(|(name, _)| brand.contains(name))
                     .and_then(|(_, b)| artwork(b));
             }
-            self.metrics = data;
+            if let serde_json::Value::Object(fields) = data {
+                for (key, value) in fields {
+                    self.metrics[key] = value;
+                }
+            }
             cx.notify();
         }
         if let Some((i, result)) = self
@@ -460,6 +473,11 @@ impl Overlay {
     }
 
     fn select_mode(&mut self, mode: usize) {
+        if mode == 0 && self.monitor.is_none() {
+            self.monitor = system::Monitor::start().ok();
+        } else if mode != 0 {
+            self.monitor = None;
+        }
         self.mode = mode;
         self.message.clear();
     }

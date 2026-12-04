@@ -274,7 +274,12 @@ impl Overlay {
                     .arg(library::home_dir().join("library.json"))
                     .spawn();
             }
-            (3, 0) => setting!(status, !self.prefs.status),
+            (3, 0) => {
+                setting!(status, !self.prefs.status);
+                if self.hardware.is_some() != self.prefs.status {
+                    self.hardware = self.prefs.status.then(crate::hardware::Monitor::start);
+                }
+            }
             (3, _) => {
                 self.prefs.fields[r - 1] = if reset {
                     true

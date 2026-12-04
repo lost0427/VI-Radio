@@ -134,15 +134,16 @@ pub fn metric(data: &Value, i: usize) -> String {
     if i == 3 {
         return match data[key].as_str() {
             Some("NotPresent") => "交流电源".into(),
-            Some(s) => format!(
-                "{}  {}%",
-                match s {
+            Some(s) => {
+                let label = match s {
                     "Charging" => "充电中",
                     "Discharging" => "使用电池",
                     _ => "已接通电源",
-                },
+                };
                 data["percent"]
-            ),
+                    .as_u64()
+                    .map_or_else(|| label.to_string(), |p| format!("{label}  {p}%"))
+            }
             None => "—".into(),
         };
     }

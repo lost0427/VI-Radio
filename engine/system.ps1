@@ -63,9 +63,6 @@ if ($env:VI_RADIO_CONTROL) {
     exit 0
 }
 
-$computer = Get-CimInstance Win32_ComputerSystem
-$os = Get-CimInstance Win32_OperatingSystem
-$drive = $env:SystemDrive
 $nightKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate'
 do {
     $radioStates = @{}
@@ -76,17 +73,6 @@ do {
         $mode = [Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]::GetDefault().NotificationMode
         if ($null -ne $mode) { $mode -ne 'Unrestricted' }
     } catch { $null }
-    $battery = [Windows.System.Power.PowerManager]::BatteryStatus.ToString()
-    $percent = [Windows.System.Power.PowerManager]::RemainingChargePercent
-    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'" -ErrorAction SilentlyContinue
-    $mem = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory
-    $cpu = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
-    $net = Get-CimInstance Win32_PerfFormattedData_Tcpip_NetworkInterface -ErrorAction SilentlyContinue
-    $engines = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue
-    $busiest = $engines | Group-Object { $_.Name -replace '^pid_\d+_', '' } | ForEach-Object {
-        ($_.Group | Measure-Object UtilizationPercentage -Sum).Sum
-    } | Measure-Object -Maximum
-    $vram = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue
     $airplane = Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState' '(default)' -ErrorAction SilentlyContinue
     # Windows 11 stores the manual switch in the nested CloudStore record. Unknown layouts stay unset.
     $night = try {
@@ -95,13 +81,6 @@ do {
         if ($bytes -match '-43-42-01-00-(10-00-)?D0-0A-') { [bool]$Matches[1] }
     } catch { $null }
     [ordered]@{
-        brand = $computer.Manufacturer; user = $env:USERNAME
-        battery = $battery; percent = $percent; cpu = $cpu.PercentProcessorTime
-        memory = [math]::Round(100 * (1 - $mem.FreePhysicalMemory / $os.TotalVisibleMemorySize))
-        disk = $(if ($disk.Size) {[math]::Round(100 * (1 - $disk.FreeSpace / $disk.Size))})
-        rx = ($net | Measure-Object BytesReceivedPersec -Sum).Sum
-        tx = ($net | Measure-Object BytesSentPersec -Sum).Sum
-        gpu = $busiest.Maximum; vram = $(if ($vram) { ($vram | Measure-Object DedicatedUsage -Sum).Sum })
         wifi = $radioStates['WiFi']; bluetooth = $radioStates['Bluetooth']; mute = $mute
         energy = $energy; airplane = $airplane; quiet = $quiet; night = $night
     } | ConvertTo-Json -Compress
