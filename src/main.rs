@@ -115,19 +115,24 @@ impl Overlay {
         let covers = library
             .stations
             .iter()
-            .enumerate()
-            .map(|(i, s)| {
+            .map(|s| {
                 std::fs::read(&s.cover)
                     .ok()
                     .and_then(|bytes| artwork(&bytes))
-                    .unwrap_or_else(|| artwork(COVERS[i % COVERS.len()]).unwrap())
+                    .unwrap_or_else(|| {
+                        let bytes = COVERS.iter().find(|(id, _)| *id == s.id).map_or(
+                            include_bytes!("../assets/vi-mark.png").as_slice(),
+                            |(_, bytes)| *bytes,
+                        );
+                        artwork(bytes).unwrap()
+                    })
             })
             .collect();
         let stations: Vec<_> = library
             .stations
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.tracks(prefs.source, prefs.mix).is_some())
+            .filter(|(_, s)| s.listed(prefs.source, prefs.mix))
             .map(|(i, _)| i)
             .collect();
         let initial = if prefs.random && !stations.is_empty() {
@@ -419,6 +424,10 @@ impl Overlay {
             return;
         }
         if self.count() == 0 {
+            return;
+        }
+        if self.mode == 1 && self.library.stations[self.stations[i]].programs.is_empty() {
+            self.message = "暂无录音".into();
             return;
         }
         let was_active = self.active == Some((self.mode, i));
@@ -970,13 +979,13 @@ impl Render for Overlay {
             };
             root = root.child(tile);
         }
+        let station = self
+            .stations
+            .get(selected)
+            .map(|&i| &self.library.stations[i]);
         let name = match self.mode {
             0 => CONTROLS[selected],
-            1 => self
-                .stations
-                .get(selected)
-                .map(|i| self.library.stations[*i].name.as_str())
-                .unwrap_or("没有可用电台"),
+            1 => station.map(|s| s.name.as_str()).unwrap_or("没有可用电台"),
             _ => self
                 .library
                 .local
@@ -989,13 +998,18 @@ impl Render for Overlay {
         } else if self.active == Some((self.mode, selected)) {
             &self.song
         } else if self.mode == 1 {
-            "已关闭"
+            match station {
+                Some(s) if s.programs.is_empty() => "暂无录音",
+                Some(_) => "已关闭",
+                None if self.prefs.mix => "暂无整轨节目",
+                None => "此来源暂无节目",
+            }
         } else if self.mode == 2 {
             self.library
                 .local
                 .get(selected)
                 .map(|t| t.artist.as_str())
-                .unwrap_or("请在 library.json 的 local 中添加曲目")
+                .unwrap_or("请在 radio-library.json 的 local 中添加曲目")
         } else {
             match system::state(&self.metrics, selected) {
                 Some(true) => "已开启",
@@ -1003,38 +1017,42 @@ impl Render for Overlay {
                 None => "",
             }
         };
+        let can_activate =
+            n > 0 && (self.mode != 1 || station.is_some_and(|s| !s.programs.is_empty()));
         root = root
-            .child(
-                div()
-                    .absolute()
-                    .occlude()
-                    .left(px((mid + 336.) * s))
-                    .top(px(69. * s))
-                    .h(px(42. * s))
-                    .flex()
-                    .items_center()
-                    .gap(px(8. * s))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, w, cx| {
-                            v.activate(w, cx);
-                            cx.notify();
-                        }),
-                    )
-                    .child(keycap(&self.prefs.keys[5], true, s))
-                    .child(caption(
-                        if self.active == Some((self.mode, selected))
-                            || (self.mode == 0
-                                && system::state(&self.metrics, selected) == Some(true))
-                        {
-                            "关闭"
-                        } else {
-                            "打开"
-                        },
-                        23. * s,
-                    )),
-            )
+            .when(can_activate, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .occlude()
+                        .left(px((mid + 336.) * s))
+                        .top(px(69. * s))
+                        .h(px(42. * s))
+                        .flex()
+                        .items_center()
+                        .gap(px(8. * s))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, _, w, cx| {
+                                v.activate(w, cx);
+                                cx.notify();
+                            }),
+                        )
+                        .child(keycap(&self.prefs.keys[5], true, s))
+                        .child(caption(
+                            if self.active == Some((self.mode, selected))
+                                || (self.mode == 0
+                                    && system::state(&self.metrics, selected) == Some(true))
+                            {
+                                "关闭"
+                            } else {
+                                "打开"
+                            },
+                            23. * s,
+                        )),
+                )
+            })
             .child(
                 panel(mid - 100., 163., 200., 34., s)
                     .flex()

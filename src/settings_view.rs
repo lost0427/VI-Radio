@@ -259,7 +259,7 @@ impl Overlay {
                     .stations
                     .iter()
                     .enumerate()
-                    .filter(|(_, s)| s.tracks(self.prefs.source, self.prefs.mix).is_some())
+                    .filter(|(_, s)| s.listed(self.prefs.source, self.prefs.mix))
                     .map(|(i, _)| i)
                     .collect();
                 self.selected[1] = self
@@ -271,7 +271,7 @@ impl Overlay {
             (2, 4) => setting!(random, !self.prefs.random),
             (2, 5) if !reset => {
                 let _ = player::hidden("notepad.exe")
-                    .arg(library::home_dir().join("library.json"))
+                    .arg(library::home_dir().join(library::LIBRARY_FILE))
                     .spawn();
             }
             (3, 0) => {

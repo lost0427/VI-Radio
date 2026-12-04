@@ -146,7 +146,7 @@ impl Default for Prefs {
             source: Source::YouTube,
             mix: false,
             random: false,
-            last: "flash".into(),
+            last: "flash-fm".into(),
             status: true,
             fields: [true; 11],
             mirror_on: false,
@@ -236,7 +236,7 @@ impl Prefs {
                     }
                     .into(),
                 ),
-                ("本地点播索引", "打开 library.json".into()),
+                ("本地点播索引", "打开 radio-library.json".into()),
             ],
             3 => std::iter::once(("显示状态卡", switch(self.status)))
                 .chain(FIELDS.into_iter().zip(self.fields.map(switch)))

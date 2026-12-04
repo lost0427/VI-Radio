@@ -5,6 +5,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub const LIBRARY_FILE: &str = "radio-library.json";
+
 pub fn home_dir() -> PathBuf {
     std::env::var_os("VI_RADIO_HOME")
         .map(PathBuf::from)
@@ -56,9 +58,19 @@ pub struct Station {
     pub name: String,
     pub cover: PathBuf,
     pub programs: Vec<Program>,
+    #[serde(default)]
+    pub pending: Vec<Cue>,
 }
 
 impl Station {
+    pub fn listed(&self, source: Source, mix: bool) -> bool {
+        self.tracks(source, mix).is_some()
+            || (source == Source::YouTube
+                && !mix
+                && self.programs.is_empty()
+                && !self.pending.is_empty())
+    }
+
     pub fn tracks(&self, source: Source, mix: bool) -> Option<&[Track]> {
         let program = self.programs.iter().find(|p| p.source == source)?;
         if mix {
@@ -112,7 +124,10 @@ impl Library {
         let mut lib: Self = serde_json::from_str(data).map_err(|e| e.to_string())?;
         let mut ids = std::collections::HashSet::new();
         for s in &mut lib.stations {
-            if s.id.is_empty() || !ids.insert(s.id.clone()) || s.programs.is_empty() {
+            if s.id.is_empty()
+                || !ids.insert(s.id.clone())
+                || (s.programs.is_empty() && s.pending.is_empty())
+            {
                 return Err(format!("无效的电台标识：{}", s.id));
             }
             s.cover = base.join(&s.cover);
@@ -153,13 +168,10 @@ impl Library {
     }
 
     pub fn load(dir: &Path) -> Result<Self, String> {
-        let path = dir.join("library.json");
+        let path = dir.join(LIBRARY_FILE);
         if !path.exists() {
             fs::create_dir_all(dir.join("covers")).map_err(|e| e.to_string())?;
-            for (name, bytes) in ["liberty", "emotion", "flash", "blues", "honey"]
-                .iter()
-                .zip(super::COVERS)
-            {
+            for (name, bytes) in super::COVERS {
                 fs::write(dir.join("covers").join(format!("{name}.png")), bytes)
                     .map_err(|e| e.to_string())?;
             }
@@ -194,12 +206,45 @@ mod tests {
             locate(tracks, 9000, 8999),
             (tracks.len() - 1, tracks.last().unwrap().duration_ms - 1)
         );
-        assert!(
-            Library::parse(
-                &data.replace("\"duration_ms\": 246000", "\"duration_ms\": 0"),
-                Path::new(".")
-            )
-            .is_err()
-        );
+        let mut invalid: serde_json::Value = serde_json::from_str(data).unwrap();
+        invalid["stations"][2]["programs"][0]["tracks"][0]["duration_ms"] = 0.into();
+        assert!(Library::parse(&invalid.to_string(), Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn first_launch_installs_the_station_catalog() {
+        let dir = std::env::temp_dir().join(format!(
+            "vi-radio-catalog-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let lib = Library::load(&dir).unwrap();
+        assert_eq!(lib.stations.len(), 24);
+        assert_eq!(lib.stations[2].id, "flash-fm");
+        let mut scheduled = 0;
+        let mut pending = 0;
+        let mut talk = Vec::new();
+        for station in &lib.stations {
+            let (_, cover) = crate::COVERS
+                .iter()
+                .find(|(id, _)| *id == station.id)
+                .unwrap();
+            assert_eq!(fs::read(&station.cover).unwrap().as_slice(), *cover);
+            assert!(station.listed(Source::YouTube, false));
+            assert!(!station.listed(Source::YouTube, true));
+            assert!(!station.listed(Source::Bilibili, false));
+            if let Some(tracks) = station.tracks(Source::YouTube, false) {
+                scheduled += tracks.len();
+            } else {
+                talk.push(station.id.as_str());
+            }
+            pending += station.pending.len();
+        }
+        assert_eq!(talk, ["the-wipe", "wktt"]);
+        assert_eq!((scheduled, pending), (838, 25));
+        let custom = r#"{"epoch_ms":1,"stations":[],"local":[]}"#;
+        fs::write(dir.join(LIBRARY_FILE), custom).unwrap();
+        assert_eq!(Library::load(&dir).unwrap().epoch_ms, 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 }
