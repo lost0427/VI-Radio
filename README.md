@@ -1,5 +1,5 @@
 # VI-Radio
-Windows desktop radio and system controls built with Rust and GPUI Kit. Five local station covers, a shared UTC broadcast clock and a local audio library.
+Windows desktop radio and system controls built with Rust and GPUI Kit. The catalog includes 24 stations, local cover artwork, a shared UTC broadcast clock and a local audio library.
 
 ## Run on Windows
 
@@ -23,7 +23,9 @@ Click the VI-Radio tray icon to show the overlay. Right-click it to show or hide
 
 ## Program files
 
-On first launch the app creates `%APPDATA%/VI-Radio/library.json` and local cover images. Paths in the library are relative to that folder. A station program identifies its source (`YouTube` or `Bilibili`), track durations in milliseconds and track title/artist cues. The first cue starts at zero. An optional `mix` uses one long recording with multiple cues. The bundled programs use the actual cuts of their configured videos. Platform-specific edits can have different schedules.
+On first launch the app writes `%APPDATA%/VI-Radio/radio-library.json` and the station covers. Paths in the library are relative to that folder. The bundled YouTube single-track schedule has 838 entries across 22 music stations. Each entry carries its video ID, duration in milliseconds, title, artist and original program position. The 25 entries awaiting a matching recording are kept under each station's `pending` list. These include the five talk programs on The Wipe and WKTT. Pending entries take no time on the broadcast clock.
+
+Custom programs can use YouTube or Bilibili. The first cue starts at zero. An optional `mix` uses one long recording with multiple cues. The bundled catalog supplies YouTube single-track programs. Select that source and arrangement in Playback settings to browse it.
 
 Add entries to the top-level `local` array and restart to reload the library.
 
@@ -41,4 +43,4 @@ cargo test --locked --no-default-features
 
 These tests cover broadcast boundaries, PCM gain, update integrity and native local playback. The playback test uses FFmpeg and a dummy audio device. Wi-Fi, Bluetooth and system mute use Windows APIs. On Windows 11 the other four switches operate the corresponding Settings control using UI Automation and wait for Windows to confirm the change. The energy saver tile toggles “Always use energy saver”. Windows policies or differences between OS builds can make a control unavailable.
 
-Station cover artwork comes from the supplied reference. Brand outlines are derived from [Simple Icons](https://simpleicons.org/).
+The catalog includes 22 supplied station logos and two station-name covers. Brand outlines are derived from [Simple Icons](https://simpleicons.org/).
