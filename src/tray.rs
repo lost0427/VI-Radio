@@ -98,7 +98,7 @@ pub fn popup(hwnd: HWND, position: POINT, playing: bool) -> Option<Action> {
             menu,
             MF_STRING,
             1,
-            if IsWindowVisible(hwnd) != 0 {
+            if crate::desktop::is_shown(hwnd) {
                 w!("收起界面")
             } else {
                 w!("显示界面")

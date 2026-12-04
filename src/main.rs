@@ -219,7 +219,7 @@ impl Overlay {
         match action {
             tray::Action::Toggle => self.toggle(window, cx),
             tray::Action::Show | tray::Action::Settings => {
-                if !self.visible {
+                if !desktop::is_shown(desktop::hwnd(window)) {
                     self.toggle(window, cx);
                 } else {
                     desktop::show(window, self.area, cx);
@@ -255,7 +255,8 @@ impl Overlay {
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let w = desktop::hwnd(window);
-        if self.visible {
+        let was_shown = desktop::is_shown(w);
+        if was_shown {
             self.settings = None;
             if self.live {
                 desktop::exclude_capture(w, false);
@@ -268,7 +269,10 @@ impl Overlay {
             }
         } else {
             self.monitor = system::Monitor::start().ok();
-            self.previous = desktop::foreground();
+            let foreground = desktop::foreground();
+            if foreground != w && !foreground.is_null() {
+                self.previous = foreground;
+            }
             self.area = desktop::monitor(self.previous);
             self.background = desktop::backdrop(self.area, self.prefs.blur as f32);
             self.opened = Instant::now();
@@ -276,7 +280,7 @@ impl Overlay {
             desktop::show(window, self.area, cx);
             window.focus(&self.focus, cx);
         }
-        self.visible = !self.visible;
+        self.visible = !was_shown;
         cx.notify();
     }
 
@@ -494,6 +498,7 @@ impl Overlay {
         };
         let mut card = div()
             .absolute()
+            .occlude()
             .right(px(32. * s))
             .bottom(px(28. * s))
             .w(px(432. * s))
@@ -627,6 +632,7 @@ fn browse_arrow(label: &str, delta: isize, s: f32, cx: &Context<Overlay>) -> Div
 fn panel(x: f32, y: f32, w: f32, h: f32, s: f32) -> Div {
     div()
         .absolute()
+        .occlude()
         .left(px(x * s))
         .top(px(y * s))
         .w(px(w * s))

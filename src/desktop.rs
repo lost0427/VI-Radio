@@ -163,9 +163,16 @@ pub fn monitor(owner: HWND) -> RECT {
     }
 }
 
+pub fn is_shown(w: HWND) -> bool {
+    unsafe { IsWindowVisible(w) != 0 && IsIconic(w) == 0 }
+}
+
 pub fn show(window: &mut Window, area: RECT, cx: &mut App) {
     let w = hwnd(window);
     unsafe {
+        if IsIconic(w) != 0 {
+            ShowWindow(w, SW_RESTORE);
+        }
         let dest = MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST);
         if MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) != dest {
             // Let WM_DPICHANGED apply its suggested bounds before sizing the overlay.

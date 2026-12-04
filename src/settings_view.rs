@@ -330,7 +330,11 @@ impl Overlay {
     pub fn settings_page(&self, s: f32, cx: &Context<Self>) -> Div {
         let st = self.settings.as_ref().unwrap();
         let (g, r) = (st.group, st.row);
-        let mut page = div().absolute().size_full().text_size(px(25. * s));
+        let mut page = div()
+            .absolute()
+            .size_full()
+            .occlude()
+            .text_size(px(25. * s));
         let mut actions = div()
             .absolute()
             .right(px(32. * s))
