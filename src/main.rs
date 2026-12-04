@@ -537,6 +537,8 @@ impl Overlay {
                         11. * s
                     }))
                     .rounded_full()
+                    .border(px(s))
+                    .border_color(rgb(0x3a363c))
                     .bg(if i == self.status_page {
                         rgb(0xfaf8fa)
                     } else {
@@ -552,6 +554,25 @@ impl Overlay {
                     ),
             );
         }
+        dots = dots.child(
+            div()
+                .relative()
+                .ml(px(7. * s))
+                .pt(px(6. * s))
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(caption("▾", 12. * s).absolute().top(px(-4. * s)))
+                .child(keycap(&self.prefs.keys[7], false, s))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, _, cx| {
+                        v.status_page = (v.status_page + 1) % 3;
+                        cx.notify();
+                    }),
+                ),
+        );
         let mut head = div()
             .h(px(72. * s))
             .px(px(13. * s))
@@ -634,17 +655,62 @@ fn caption(text: impl Into<String>, size: f32) -> Div {
     line.child(div().relative().child(text))
 }
 
-fn browse_arrow(label: &str, delta: isize, s: f32, cx: &Context<Overlay>) -> Div {
-    caption(label, 24. * s)
-        .px(px(6. * s))
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |v, _, _, cx| {
-                v.step(delta);
-                cx.notify();
-            }),
-        )
+fn keycap(binding: &str, round: bool, s: f32) -> Div {
+    let height = if round { 31. } else { 21. };
+    let cap = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(height * s))
+        .min_w(px(31. * s))
+        .px(px(5. * s))
+        .rounded(px(if round { height * s / 2. } else { 4. * s }))
+        .bg(rgb(0xf2efeb))
+        .border(px(1.5 * s))
+        .border_color(rgb(0x302e32))
+        .font_family("Segoe UI")
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(0x242125))
+        .text_size(px(15. * s))
+        .line_height(px(17. * s))
+        .whitespace_nowrap();
+    if binding == "space" {
+        return cap.child(
+            div()
+                .w(px(14. * s))
+                .h(px(5. * s))
+                .border_l(px(2. * s))
+                .border_b(px(2. * s))
+                .border_r(px(2. * s))
+                .border_color(rgb(0x242125)),
+        );
+    }
+    let label = binding
+        .split('-')
+        .map(|key| match key {
+            "ctrl" => "Ctrl".into(),
+            "shift" => "Shift".into(),
+            "alt" => "Alt".into(),
+            "win" => "Win".into(),
+            "tab" => "Tab".into(),
+            "enter" => "↵".into(),
+            "space" => "␣".into(),
+            other => preferences::key_label(other),
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+    cap.child(label)
+}
+
+fn browse_button(button: Div, delta: isize, cx: &Context<Overlay>) -> Div {
+    button.occlude().cursor_pointer().on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |v, _, _, cx| {
+            v.step(delta);
+            cx.notify();
+        }),
+    )
 }
 
 fn panel(x: f32, y: f32, w: f32, h: f32, s: f32) -> Div {
@@ -696,17 +762,27 @@ impl Render for Overlay {
         if self.settings.is_some() {
             return root.child(self.settings_page(s, cx));
         }
-        let mut modes = panel(mid - 476., 28., 130., 126., s)
+        let mut modes = panel(mid - 480., 27., 138., 126., s)
             .flex()
             .flex_col()
             .justify_between()
-            .items_end();
+            .items_end()
+            .child(
+                div()
+                    .absolute()
+                    .right(px(15. * s))
+                    .top(px(21. * s))
+                    .w(px(2. * s))
+                    .h(px(84. * s))
+                    .bg(rgb(0xb5b2b5)),
+            );
         for (i, name) in MODES.iter().enumerate() {
             modes = modes.child(
                 div()
                     .flex()
+                    .h(px(42. * s))
                     .items_center()
-                    .gap(px(12. * s))
+                    .gap(px(16. * s))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -719,7 +795,30 @@ impl Render for Overlay {
                         *name,
                         if i == self.mode { 30. * s } else { 22. * s },
                     ))
-                    .child(caption(if i == self.mode { "◉" } else { "•" }, 17. * s)),
+                    .child(
+                        div()
+                            .size(px(32. * s))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .size(px(if i == self.mode { 30. * s } else { 16. * s }))
+                                    .rounded_full()
+                                    .bg(rgb(0xf2f0f2))
+                                    .border(px(1.5 * s))
+                                    .border_color(rgb(0x3a363c))
+                                    .when(i == self.mode, |d| {
+                                        d.flex()
+                                            .justify_center()
+                                            .items_center()
+                                            .text_color(rgb(0x343136))
+                                            .text_size(px(19. * s))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("↕")
+                                    }),
+                            ),
+                    ),
             );
         }
         root = root.child(modes);
@@ -732,6 +831,16 @@ impl Render for Overlay {
             0.
         };
         let n = self.count();
+        if n > 1 {
+            for (delta, arrow) in [(-1, "‹"), (1, "›")] {
+                let button = panel(mid + delta as f32 * 318. - 12., 69., 24., 42., s)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(caption(arrow, 30. * s));
+                root = root.child(browse_button(button, delta, cx));
+            }
+        }
         for offset in -2isize..=2 {
             if n == 0
                 || (n < 5
@@ -815,7 +924,15 @@ impl Render for Overlay {
         };
         root = root
             .child(
-                panel(mid + 325., 72., 280., 45., s)
+                div()
+                    .absolute()
+                    .occlude()
+                    .left(px((mid + 336.) * s))
+                    .top(px(69. * s))
+                    .h(px(42. * s))
+                    .flex()
+                    .items_center()
+                    .gap(px(8. * s))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -824,28 +941,39 @@ impl Render for Overlay {
                             cx.notify();
                         }),
                     )
+                    .child(keycap(&self.prefs.keys[5], true, s))
                     .child(caption(
-                        format!(
-                            "{}  {}",
-                            preferences::key_label(&self.prefs.keys[5]),
-                            if self.active == Some((self.mode, selected))
-                                || (self.mode == 0
-                                    && system::state(&self.metrics, selected) == Some(true))
-                            {
-                                "关闭"
-                            } else {
-                                "打开"
-                            }
-                        ),
+                        if self.active == Some((self.mode, selected))
+                            || (self.mode == 0
+                                && system::state(&self.metrics, selected) == Some(true))
+                        {
+                            "关闭"
+                        } else {
+                            "打开"
+                        },
                         23. * s,
                     )),
             )
             .child(
-                panel(mid - 135., 161., 270., 35., s)
+                panel(mid - 100., 163., 200., 34., s)
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(browse_arrow("‹", -1, s, cx))
+                    .when(n > 1, |d| {
+                        let mut bar = d;
+                        for (delta, index) in [(-1, 3), (1, 4)] {
+                            let button = div()
+                                .absolute()
+                                .top(px(0.))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .when(delta < 0, |d| d.right(px(216. * s)))
+                                .when(delta > 0, |d| d.left(px(216. * s)))
+                                .child(keycap(&self.prefs.keys[index], false, s));
+                            bar = bar.child(browse_button(button, delta, cx));
+                        }
+                        bar
+                    })
                     .child(
                         div()
                             .relative()
@@ -860,8 +988,7 @@ impl Render for Overlay {
                                     .h(px(5. * s))
                                     .bg(rgb(0xfafafa)),
                             ),
-                    )
-                    .child(browse_arrow("›", 1, s, cx)),
+                    ),
             )
             .child(
                 panel(mid - 420., 202., 840., 145., s)
