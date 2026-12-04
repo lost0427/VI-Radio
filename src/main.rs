@@ -70,7 +70,7 @@ struct Overlay {
     monitor: Option<system::Monitor>,
     hardware: Option<hardware::Monitor>,
     metrics: serde_json::Value,
-    switching: Option<(usize, std::sync::mpsc::Receiver<Result<bool, String>>)>,
+    switching: bool,
     logo: Option<Arc<RenderImage>>,
     update_rx: Option<std::sync::mpsc::Receiver<String>>,
 }
@@ -97,6 +97,7 @@ impl Overlay {
         });
     }
     fn open(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let monitor = Some(system::Monitor::start());
         let focus = cx.focus_handle();
         let owner = desktop::foreground();
         let area = desktop::monitor(owner);
@@ -206,9 +207,9 @@ impl Overlay {
             player: None,
             active: None,
             song: String::new(),
-            monitor: None,
+            monitor,
             metrics: serde_json::Value::Null,
-            switching: None,
+            switching: false,
             logo: None,
             update_rx: None,
         };
@@ -278,9 +279,7 @@ impl Overlay {
                 cx.drop_image(bg, Some(window));
             }
         } else {
-            if self.mode == 0 {
-                self.monitor = system::Monitor::start().ok();
-            }
+            self.monitor = Some(system::Monitor::start());
             self.hardware = self.prefs.status.then(hardware::Monitor::start);
             let foreground = desktop::foreground();
             if foreground != w && !foreground.is_null() {
@@ -356,29 +355,6 @@ impl Overlay {
             }
             cx.notify();
         }
-        if let Some((i, result)) = self
-            .switching
-            .as_ref()
-            .and_then(|(i, rx)| Some((*i, rx.try_recv().ok()?)))
-        {
-            self.switching = None;
-            let current = self.mode == 0 && self.selected[0] == i && self.settings.is_none();
-            match result {
-                Ok(enabled) => {
-                    system::set_state(&mut self.metrics, i, enabled);
-                    if current {
-                        self.message.clear();
-                    }
-                }
-                Err(e) if current => self.message = e,
-                Err(_) => {}
-            }
-            if self.visible && current {
-                desktop::show(w, self.area, cx);
-                w.focus(&self.focus, cx);
-            }
-            cx.notify();
-        }
         let mut finished = false;
         if let Some(p) = &self.player {
             loop {
@@ -411,15 +387,39 @@ impl Overlay {
         }
     }
 
-    fn activate(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let i = self.selected[self.mode];
         self.message.clear();
         if self.mode == 0 {
             if i == 0 {
                 self.settings = Some(settings_view::Settings::default());
-            } else if i > 0 && self.switching.is_none() {
-                self.switching = Some((i, system::control(i)));
-                self.message = "正在读取系统状态…".into();
+            } else if !self.switching && system::state(&self.metrics, i).is_some() {
+                self.switching = true;
+                let job = cx
+                    .background_executor()
+                    .spawn(async move { system::control(i) });
+                cx.spawn_in(window, async move |view, cx| {
+                    let result = job.await;
+                    let _ = view.update_in(cx, |v, w, cx| {
+                        v.switching = false;
+                        let current =
+                            v.visible && v.mode == 0 && v.selected[0] == i && v.settings.is_none();
+                        match result {
+                            Ok(on) => system::set_state(&mut v.metrics, i, on),
+                            Err(e) if current => v.message = e,
+                            Err(_) => {}
+                        }
+                        if v.visible {
+                            v.monitor = Some(system::Monitor::start());
+                        }
+                        if current && (3..=6).contains(&i) {
+                            desktop::show(w, v.area, cx);
+                            w.focus(&v.focus, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             return;
         }
@@ -482,11 +482,6 @@ impl Overlay {
     }
 
     fn select_mode(&mut self, mode: usize) {
-        if mode == 0 && self.monitor.is_none() {
-            self.monitor = system::Monitor::start().ok();
-        } else if mode != 0 {
-            self.monitor = None;
-        }
         self.mode = mode;
         self.message.clear();
     }
@@ -972,6 +967,7 @@ impl Render for Overlay {
                         .text_color(match system::state(&self.metrics, i) {
                             Some(true) => rgb(0xa4df81),
                             Some(false) => rgb(0x95909b),
+                            None if self.mode == 0 && i > 0 => rgb(0x67636c),
                             None => rgb(0xe2dee4),
                         })
                         .child(if self.mode == 0 { ICONS[i] } else { "\u{e8d6}" }),
@@ -1014,11 +1010,15 @@ impl Render for Overlay {
             match system::state(&self.metrics, selected) {
                 Some(true) => "已开启",
                 Some(false) => "已关闭",
+                None if selected > 0 && self.metrics.get("wifi").is_some() => "不可用",
                 None => "",
             }
         };
-        let can_activate =
-            n > 0 && (self.mode != 1 || station.is_some_and(|s| !s.programs.is_empty()));
+        let can_activate = n > 0
+            && (self.mode != 0
+                || selected == 0
+                || system::state(&self.metrics, selected).is_some())
+            && (self.mode != 1 || station.is_some_and(|s| !s.programs.is_empty()));
         root = root
             .when(can_activate, |d| {
                 d.child(
@@ -1105,6 +1105,15 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--audio-worker") {
         std::process::exit(vi_radio::audio::worker());
     }
+    if std::env::args().nth(1).as_deref() == Some("--apply-update") {
+        let mut args = std::env::args().skip(2);
+        let success = args
+            .next()
+            .and_then(|s| s.parse().ok())
+            .zip(args.next())
+            .is_some_and(|(pid, digest)| vi_radio::updates::apply_update(pid, &digest).is_ok());
+        std::process::exit(if success { 0 } else { 1 });
+    }
     let _instance = match tray::acquire_instance() {
         Ok(Some(lock)) => lock,
         Ok(None) => return,
@@ -1124,6 +1133,9 @@ fn main() {
             return;
         }
     };
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("updater.exe"));
+    }
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         // The overlay dispatches configurable keys itself. Keep Root's focus traversal out of its path.

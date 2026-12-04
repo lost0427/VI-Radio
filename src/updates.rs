@@ -142,12 +142,50 @@ fn update(p: &Prefs, i: usize, manual: bool, network: &Network) -> io::Result<St
     }
     if i == 0 {
         let exe = std::env::current_exe()?;
-        hidden("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",
-            "$ErrorActionPreference='Stop'; Wait-Process -Id ([int]$env:VI_UPDATE_PID) -ErrorAction SilentlyContinue; [IO.File]::Replace($env:VI_UPDATE_NEXT,$env:VI_UPDATE_TARGET,$null)"])
-            .env("VI_UPDATE_PID",std::process::id().to_string()).env("VI_UPDATE_NEXT",path).env("VI_UPDATE_TARGET",exe)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        let helper = exe.with_extension("updater.exe");
+        fs::copy(&exe, &helper)?;
+        hidden(helper)
+            .arg("--apply-update")
+            .arg(std::process::id().to_string())
+            .arg(hash)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
     }
     Ok(format!("{name} {tag} 已下载"))
+}
+
+pub fn apply_update(pid: u32, digest: &str) -> io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+        System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    let helper = std::env::current_exe()?;
+    let base = helper
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_suffix(".updater.exe"))
+        .ok_or_else(|| fail("无效的更新程序"))?;
+    let exe = helper.with_file_name(format!("{base}.exe"));
+    let staged = exe.with_extension("exe.next");
+    unsafe {
+        let parent = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !parent.is_null() {
+            let wait = WaitForSingleObject(parent, INFINITE);
+            CloseHandle(parent);
+            if wait != WAIT_OBJECT_0 {
+                return Err(fail("无法等待软件退出"));
+            }
+        } else if io::Error::last_os_error().raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32)
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    if format!("{:x}", Sha256::digest(fs::read(&staged)?)) != digest {
+        return Err(fail("更新文件摘要不匹配"));
+    }
+    fs::rename(staged, exe)
 }
 
 pub fn check(p: &Prefs, manual: bool) -> String {

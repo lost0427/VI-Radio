@@ -1,99 +1,229 @@
-use crate::player::hidden;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Write},
-    process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    ptr,
+    sync::mpsc::{self, Receiver, Sender},
     thread,
+    time::{Duration, Instant},
 };
+use vi_radio::apartment::Apartment;
+use windows::{
+    Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
+    UI::Notifications::{ToastNotificationManager, ToastNotificationMode},
+    Win32::{
+        Media::Audio::{
+            Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia,
+            eRender,
+        },
+        System::Com::{CLSCTX_ALL, CoCreateInstance},
+    },
+};
+use windows_sys::{Win32::System::Registry::*, core::w};
 
-fn powershell(code: &str) -> Command {
-    // PowerShell's native command-line quoting varies by host. Read the UTF-8 script from stdin.
-    let mut cmd = hidden("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", code]);
-    cmd
-}
-fn launch(control: Option<&str>) -> std::io::Result<Child> {
-    let mut cmd = powershell(
-        "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))",
-    );
-    if let Some(name) = control {
-        cmd.env("VI_RADIO_CONTROL", name);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let script: &[u8] = match control {
-        Some("Airplane" | "Energy" | "Night" | "Quiet") => {
-            include_bytes!("../engine/settings-control.ps1")
+#[path = "settings_control.rs"]
+mod settings_control;
+
+fn mute(toggle: bool) -> windows::core::Result<bool> {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let endpoint: IAudioEndpointVolume = devices
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)?
+            .Activate(CLSCTX_ALL, None)?;
+        if toggle {
+            endpoint.SetMute(!endpoint.GetMute()?.as_bool(), ptr::null())?;
         }
-        _ => include_bytes!("../engine/system.ps1"),
-    };
-    child.stdin.take().unwrap().write_all(script)?;
-    Ok(child)
+        Ok(endpoint.GetMute()?.as_bool())
+    }
 }
+
+fn radio_enabled(state: RadioState) -> Option<bool> {
+    match state {
+        RadioState::On => Some(true),
+        RadioState::Off => Some(false),
+        _ => None,
+    }
+}
+
+fn power_flag(path: *const u16, name: *const u16) -> Option<u32> {
+    let mut value = 0u32;
+    let mut size = 4;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            path,
+            name,
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&raw mut value).cast(),
+            &mut size,
+        )
+    };
+    (status == 0).then_some(value)
+}
+
+fn night() -> Option<bool> {
+    let mut bytes = [0u8; 512];
+    let mut size = bytes.len() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(
+                r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate"
+            ),
+            w!("Data"),
+            RRF_RT_REG_BINARY,
+            ptr::null_mut(),
+            bytes.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    night_state(&bytes[..size as usize])
+}
+
+fn night_state(data: &[u8]) -> Option<bool> {
+    data.windows(4)
+        .enumerate()
+        .filter(|(_, tag)| *tag == [0x43, 0x42, 1, 0])
+        .find_map(|(i, _)| match &data[i + 4..] {
+            [0x10, 0, 0xd0, 0x0a, ..] => Some(true),
+            [0xd0, 0x0a, ..] => Some(false),
+            _ => None,
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn nested_night_state_record() {
+    assert_eq!(
+        night_state(&[0x43, 0x42, 1, 0, 0xa, 2, 0x43, 0x42, 1, 0, 0xd0, 0xa]),
+        Some(false)
+    );
+    assert_eq!(
+        night_state(&[0x43, 0x42, 1, 0, 0x10, 0, 0xd0, 0xa]),
+        Some(true)
+    );
+    assert_eq!(night_state(&[0x43, 0x42, 1, 0]), None);
+}
+
+fn snapshot() -> Value {
+    let (mut wifi, mut bluetooth) = (None, None);
+    if let Ok(radios) = Radio::GetRadiosAsync().and_then(|op| op.get()) {
+        for radio in radios {
+            let state = radio.State().ok().and_then(radio_enabled);
+            match radio.Kind() {
+                Ok(RadioKind::WiFi) if wifi.is_none() => wifi = state,
+                Ok(RadioKind::Bluetooth) if bluetooth.is_none() => bluetooth = state,
+                _ => {}
+            }
+        }
+    }
+    let airplane = power_flag(
+        w!(r"SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState"),
+        ptr::null(),
+    )
+    .map(|v| v != 0);
+    let energy = match power_flag(
+        w!(r"SYSTEM\CurrentControlSet\Control\Power"),
+        w!("EnergySaverState"),
+    ) {
+        Some(1) => Some(true),
+        Some(2) => Some(false),
+        _ => None,
+    };
+    let quiet = ToastNotificationManager::GetDefault()
+        .and_then(|m| m.NotificationMode())
+        .ok()
+        .map(|s| s != ToastNotificationMode::Unrestricted);
+    json!({"wifi":wifi,"bluetooth":bluetooth,"airplane":airplane,"energy":energy,"night":night(),"quiet":quiet,"mute":mute(false).ok()})
+}
+
 pub struct Monitor {
-    child: Child,
     pub events: Receiver<Value>,
+    _stop: Sender<()>,
 }
 impl Monitor {
-    pub fn start() -> std::io::Result<Self> {
-        let mut child = launch(None)?;
-        let output = child.stdout.take().unwrap();
-        let (tx, events) = mpsc::channel();
+    pub fn start() -> Self {
+        let (send, events) = mpsc::channel();
+        let (stop, cancel) = mpsc::channel();
         thread::spawn(move || {
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                if let Ok(data) = serde_json::from_str(&line) {
-                    if tx.send(data).is_err() {
-                        break;
-                    }
+            let Ok(_apartment) = Apartment::enter() else {
+                return;
+            };
+            loop {
+                if send.send(snapshot()).is_err()
+                    || cancel.recv_timeout(Duration::from_secs(2))
+                        != Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    break;
                 }
             }
         });
-        Ok(Self { child, events })
-    }
-}
-impl Drop for Monitor {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        Self {
+            events,
+            _stop: stop,
+        }
     }
 }
 
-pub fn control(i: usize) -> Receiver<Result<bool, String>> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let name = [
-            "",
-            "WiFi",
-            "Bluetooth",
-            "Airplane",
-            "Energy",
-            "Night",
-            "Quiet",
-            "Mute",
-        ][i];
-        let result = launch(Some(name))
-            .and_then(Child::wait_with_output)
-            .map_err(|e| e.to_string())
-            .and_then(|o| {
-                if o.status.success() {
-                    serde_json::from_slice::<bool>(&o.stdout).map_err(|e| e.to_string())
-                } else {
-                    Err(String::from_utf8_lossy(&o.stderr)
-                        .lines()
-                        .next()
-                        .unwrap_or("系统拒绝切换")
-                        .to_string())
-                }
-            });
-        let _ = tx.send(result);
-    });
-    rx
+fn toggle_radio(kind: RadioKind) -> Result<bool, String> {
+    let err = |e: windows::core::Error| e.to_string();
+    let access = Radio::RequestAccessAsync()
+        .and_then(|op| op.get())
+        .map_err(err)?;
+    if access != RadioAccessStatus::Allowed {
+        return Err("系统拒绝切换".into());
+    }
+    let radios = Radio::GetRadiosAsync()
+        .and_then(|op| op.get())
+        .map_err(err)?;
+    let (radio, previous) = radios
+        .into_iter()
+        .find_map(|r| {
+            if r.Kind().ok()? != kind {
+                return None;
+            }
+            let on = radio_enabled(r.State().ok()?)?;
+            Some((r, on))
+        })
+        .ok_or("不可用")?;
+    let target = if previous {
+        RadioState::Off
+    } else {
+        RadioState::On
+    };
+    if radio
+        .SetStateAsync(target)
+        .and_then(|op| op.get())
+        .map_err(err)?
+        != RadioAccessStatus::Allowed
+    {
+        return Err("系统拒绝切换".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if radio.State().map_err(err)? == target {
+            return Ok(!previous);
+        }
+        if Instant::now() >= deadline {
+            return Err("系统未确认切换".into());
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
 }
 
+pub fn control(i: usize) -> Result<bool, String> {
+    Apartment::enter()
+        .map_err(|e| e.to_string())
+        .and_then(|_apartment| match i {
+            1 => toggle_radio(RadioKind::WiFi),
+            2 => toggle_radio(RadioKind::Bluetooth),
+            3..=6 => settings_control::toggle(i),
+            7 => mute(true).map_err(|e| e.to_string()),
+            _ => Err("不可用".into()),
+        })
+}
 const STATE_KEYS: [&str; 8] = [
     "",
     "wifi",
@@ -110,19 +240,7 @@ pub fn set_state(data: &mut Value, i: usize, enabled: bool) {
 }
 
 pub fn state(data: &Value, i: usize) -> Option<bool> {
-    let value = data.get(*STATE_KEYS.get(i)?)?;
-    if let Some(enabled) = value.as_bool() {
-        return Some(enabled);
-    }
-    match i {
-        3 => value.as_i64().map(|v| v != 0),
-        1 | 2 | 4 => value.as_str().and_then(|v| match v {
-            "On" => Some(true),
-            "Off" | "Disabled" => Some(false),
-            _ => None,
-        }),
-        _ => None,
-    }
+    data.get(*STATE_KEYS.get(i)?)?.as_bool()
 }
 pub fn metric(data: &Value, i: usize) -> String {
     let key = [

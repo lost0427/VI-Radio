@@ -25,15 +25,20 @@ impl Network {
                     }
                 }
             }
-            let script = "$ErrorActionPreference='Stop'; $uri=[uri]$env:VI_PROXY_DESTINATION; $proxy=([Net.WebRequest]::GetSystemWebProxy()).GetProxy($uri); if ($proxy -and $proxy -ne $uri) { $proxy.AbsoluteUri }";
-            let out = crate::player::hidden("powershell.exe")
-                .env("VI_PROXY_DESTINATION", destination)
-                .args(["-NoProfile", "-NonInteractive", "-Command", script])
-                .output()?;
-            let proxy = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            if !out.status.success() {
-                return Err(io::Error::other("无法读取 Windows 系统代理"));
-            }
+            use windows::{
+                Foundation::Uri, Networking::Connectivity::NetworkInformation, core::HSTRING,
+            };
+            let _apartment = crate::apartment::Apartment::enter()?;
+            let uri = Uri::CreateUri(&HSTRING::from(destination))?;
+            let config = NetworkInformation::GetProxyConfigurationAsync(&uri)?.get()?;
+            let proxies = config.ProxyUris()?;
+            let proxy = if proxies.Size()? > 0 {
+                proxies.GetAt(0)?.AbsoluteUri()?.to_string()
+            } else if config.CanConnectDirectly()? {
+                String::new()
+            } else {
+                return Err(io::Error::other("系统未提供可用代理"));
+            };
             return Ok(Some(proxy));
         }
         let mut u = url::Url::parse(&self.address).map_err(|_| bad())?;

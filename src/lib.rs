@@ -1,3 +1,4 @@
+pub mod apartment;
 pub mod audio;
 pub mod library;
 pub mod player;
