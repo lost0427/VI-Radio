@@ -501,11 +501,15 @@ impl Overlay {
             Some(2) => self.select_mode((self.mode + 1) % 3),
             Some(3) => self.step(-1),
             Some(4) => self.step(1),
-            Some(7) => self.status_page = (self.status_page + 1) % 3,
+            Some(7) if !event.is_held => self.next_status_page(),
             Some(5) if !event.is_held => self.activate(window, cx),
             _ => return,
         }
         cx.notify();
+    }
+
+    fn next_status_page(&mut self) {
+        self.status_page = (self.status_page + 1) % 3;
     }
 
     fn status_card(&self, s: f32, cx: &Context<Self>) -> Div {
@@ -558,17 +562,24 @@ impl Overlay {
             div()
                 .relative()
                 .ml(px(7. * s))
-                .pt(px(6. * s))
                 .cursor_pointer()
                 .flex()
                 .flex_col()
                 .items_center()
-                .child(caption("▾", 12. * s).absolute().top(px(-4. * s)))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(relative(1.))
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(hud_symbol(DOWN_MARK, 8., 5., s, 0xf2efeb)),
+                )
                 .child(keycap(&self.prefs.keys[7], false, s))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|v, _, _, cx| {
-                        v.status_page = (v.status_page + 1) % 3;
+                        v.next_status_page();
                         cx.notify();
                     }),
                 ),
@@ -655,6 +666,69 @@ fn caption(text: impl Into<String>, size: f32) -> Div {
     line.child(div().relative().child(text))
 }
 
+// Coordinates are relative to the symbol's center, independent of the surrounding font.
+const UP_DOWN: &[(f32, f32)] = &[
+    (0., -8.),
+    (4., -4.),
+    (1., -4.),
+    (1., 4.),
+    (4., 4.),
+    (0., 8.),
+    (-4., 4.),
+    (-1., 4.),
+    (-1., -4.),
+    (-4., -4.),
+];
+const KEY_ARROW: &[(f32, f32)] = &[
+    (7., 0.),
+    (2., -4.),
+    (2., -1.),
+    (-7., -1.),
+    (-7., 1.),
+    (2., 1.),
+    (2., 4.),
+];
+const CHEVRON: &[(f32, f32)] = &[
+    (-3.5, -7.),
+    (3.5, 0.),
+    (-3.5, 7.),
+    (-5., 5.),
+    (0., 0.),
+    (-5., -5.),
+];
+const DOWN_MARK: &[(f32, f32)] = &[(-4., -2.5), (4., -2.5), (0., 2.5)];
+
+fn hud_symbol(
+    points: &'static [(f32, f32)],
+    width: f32,
+    height: f32,
+    scale: f32,
+    color: u32,
+) -> impl IntoElement {
+    let s = scale.abs();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut shape = PathBuilder::fill();
+            for (i, &(x, y)) in points.iter().enumerate() {
+                let p = bounds.center() + point(px(x * scale), px(y * s));
+                if i == 0 {
+                    shape.move_to(p);
+                } else {
+                    shape.line_to(p);
+                }
+            }
+            shape.close();
+            if let Ok(path) = shape.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .w(px(width * s))
+    .h(px(height * s))
+    .flex_none()
+}
+
 fn keycap(binding: &str, round: bool, s: f32) -> Div {
     let height = if round { 31. } else { 21. };
     let cap = div()
@@ -675,6 +749,15 @@ fn keycap(binding: &str, round: bool, s: f32) -> Div {
         .text_size(px(15. * s))
         .line_height(px(17. * s))
         .whitespace_nowrap();
+    if matches!(binding, "left" | "right") {
+        return cap.child(hud_symbol(
+            KEY_ARROW,
+            14.,
+            8.,
+            if binding == "left" { -s } else { s },
+            0x242125,
+        ));
+    }
     if binding == "space" {
         return cap.child(
             div()
@@ -738,6 +821,7 @@ impl Render for Overlay {
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
+            .key_context("RadioOverlay")
             .font_family("Microsoft YaHei UI")
             .text_color(rgb(0xffffff))
             .on_key_down(cx.listener(Self::key));
@@ -812,10 +896,7 @@ impl Render for Overlay {
                                         d.flex()
                                             .justify_center()
                                             .items_center()
-                                            .text_color(rgb(0x343136))
-                                            .text_size(px(19. * s))
-                                            .font_weight(FontWeight::BOLD)
-                                            .child("↕")
+                                            .child(hud_symbol(UP_DOWN, 8., 16., s, 0x343136))
                                     }),
                             ),
                     ),
@@ -832,12 +913,12 @@ impl Render for Overlay {
         };
         let n = self.count();
         if n > 1 {
-            for (delta, arrow) in [(-1, "‹"), (1, "›")] {
+            for delta in [-1, 1] {
                 let button = panel(mid + delta as f32 * 318. - 12., 69., 24., 42., s)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(caption(arrow, 30. * s));
+                    .child(hud_symbol(CHEVRON, 12., 18., delta as f32 * s, 0xf7f5f3));
                 root = root.child(browse_button(button, delta, cx));
             }
         }
@@ -1027,6 +1108,10 @@ fn main() {
     };
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
+        // The overlay dispatches configurable keys itself. Keep Root's focus traversal out of its path.
+        cx.bind_keys(
+            ["tab", "shift-tab"].map(|key| KeyBinding::new(key, NoAction {}, Some("RadioOverlay"))),
+        );
         let monitor = unsafe {
             use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
             MonitorFromWindow(desktop::foreground(), MONITOR_DEFAULTTONEAREST)
