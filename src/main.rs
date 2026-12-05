@@ -71,6 +71,7 @@ struct Overlay {
     hardware: Option<hardware::Monitor>,
     metrics: serde_json::Value,
     switching: bool,
+    requested: [Option<bool>; 8],
     logo: Option<Arc<RenderImage>>,
     update_rx: Option<std::sync::mpsc::Receiver<String>>,
 }
@@ -210,6 +211,7 @@ impl Overlay {
             monitor,
             metrics: serde_json::Value::Null,
             switching: false,
+            requested: [None; 8],
             logo: None,
             update_rx: None,
         };
@@ -387,39 +389,68 @@ impl Overlay {
         }
     }
 
+    fn control_state(&self, index: usize) -> Option<bool> {
+        self.requested
+            .get(index)
+            .copied()
+            .flatten()
+            .or_else(|| system::state(&self.metrics, index))
+    }
+
+    fn apply_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switching {
+            return;
+        }
+        let Some((i, target)) = self
+            .requested
+            .iter()
+            .enumerate()
+            .find_map(|(i, &v)| v.map(|on| (i, on)))
+        else {
+            return;
+        };
+        self.switching = true;
+        let job = cx
+            .background_executor()
+            .spawn(async move { system::run_worker(i, target) });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = job.await;
+            let _ = view.update_in(cx, |v, w, cx| {
+                v.switching = false;
+                let current =
+                    v.visible && v.mode == 0 && v.selected[0] == i && v.settings.is_none();
+                if v.requested[i] == Some(target) {
+                    v.requested[i] = None;
+                }
+                match result {
+                    Ok(on) => system::set_state(&mut v.metrics, i, on),
+                    Err(e) if current && v.requested[i].is_none() => v.message = e,
+                    Err(_) => {}
+                }
+                if v.visible {
+                    v.monitor = Some(system::Monitor::start());
+                }
+                if current && (3..=5).contains(&i) && desktop::foreground() != desktop::hwnd(w) {
+                    desktop::show(w, v.area, cx);
+                    w.focus(&v.focus, cx);
+                }
+                cx.notify();
+                v.apply_controls(w, cx);
+            });
+        })
+        .detach();
+    }
+
     fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let i = self.selected[self.mode];
         self.message.clear();
         if self.mode == 0 {
             if i == 0 {
                 self.settings = Some(settings_view::Settings::default());
-            } else if !self.switching && system::state(&self.metrics, i).is_some() {
-                self.switching = true;
-                let job = cx
-                    .background_executor()
-                    .spawn(async move { system::control(i) });
-                cx.spawn_in(window, async move |view, cx| {
-                    let result = job.await;
-                    let _ = view.update_in(cx, |v, w, cx| {
-                        v.switching = false;
-                        let current =
-                            v.visible && v.mode == 0 && v.selected[0] == i && v.settings.is_none();
-                        match result {
-                            Ok(on) => system::set_state(&mut v.metrics, i, on),
-                            Err(e) if current => v.message = e,
-                            Err(_) => {}
-                        }
-                        if v.visible {
-                            v.monitor = Some(system::Monitor::start());
-                        }
-                        if current && (3..=6).contains(&i) {
-                            desktop::show(w, v.area, cx);
-                            w.focus(&v.focus, cx);
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
+            } else if let Some(on) = self.control_state(i) {
+                self.requested[i] = Some(!on);
+                cx.notify();
+                self.apply_controls(window, cx);
             }
             return;
         }
@@ -964,7 +995,7 @@ impl Render for Overlay {
                         .bg(rgba(0x201d27e8))
                         .font_family("Segoe Fluent Icons")
                         .text_size(px(48. * s))
-                        .text_color(match system::state(&self.metrics, i) {
+                        .text_color(match self.control_state(i) {
                             Some(true) => rgb(0xa4df81),
                             Some(false) => rgb(0x95909b),
                             None if self.mode == 0 && i > 0 => rgb(0x67636c),
@@ -1007,7 +1038,7 @@ impl Render for Overlay {
                 .map(|t| t.artist.as_str())
                 .unwrap_or("请在 radio-library.json 的 local 中添加曲目")
         } else {
-            match system::state(&self.metrics, selected) {
+            match self.control_state(selected) {
                 Some(true) => "已开启",
                 Some(false) => "已关闭",
                 None if selected > 0 && self.metrics.get("wifi").is_some() => "不可用",
@@ -1015,9 +1046,7 @@ impl Render for Overlay {
             }
         };
         let can_activate = n > 0
-            && (self.mode != 0
-                || selected == 0
-                || system::state(&self.metrics, selected).is_some())
+            && (self.mode != 0 || selected == 0 || self.control_state(selected).is_some())
             && (self.mode != 1 || station.is_some_and(|s| !s.programs.is_empty()));
         root = root
             .when(can_activate, |d| {
@@ -1042,8 +1071,7 @@ impl Render for Overlay {
                         .child(keycap(&self.prefs.keys[5], true, s))
                         .child(caption(
                             if self.active == Some((self.mode, selected))
-                                || (self.mode == 0
-                                    && system::state(&self.metrics, selected) == Some(true))
+                                || (self.mode == 0 && self.control_state(selected) == Some(true))
                             {
                                 "关闭"
                             } else {
@@ -1102,6 +1130,20 @@ impl Render for Overlay {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--set-control") {
+        let args: Vec<_> = std::env::args().skip(2).collect();
+        let result = match args.as_slice() {
+            [index, target] => index
+                .parse()
+                .ok()
+                .zip(target.parse().ok())
+                .ok_or_else(|| "无效的开关参数".to_string())
+                .and_then(|(i, on)| system::control(i, on)),
+            _ => Err("无效的开关参数".to_string()),
+        };
+        println!("{}", serde_json::to_string(&result).unwrap());
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--audio-worker") {
         std::process::exit(vi_radio::audio::worker());
     }
