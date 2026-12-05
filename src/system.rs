@@ -19,17 +19,19 @@ use windows::{
 };
 use windows_sys::{Win32::System::Registry::*, core::w};
 
+#[path = "quiet_hours.rs"]
+mod quiet_hours;
 #[path = "settings_control.rs"]
 mod settings_control;
 
-fn mute(toggle: bool) -> windows::core::Result<bool> {
+fn mute(target: Option<bool>) -> windows::core::Result<bool> {
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let endpoint: IAudioEndpointVolume = devices
             .GetDefaultAudioEndpoint(eRender, eMultimedia)?
             .Activate(CLSCTX_ALL, None)?;
-        if toggle {
-            endpoint.SetMute(!endpoint.GetMute()?.as_bool(), ptr::null())?;
+        if let Some(on) = target {
+            endpoint.SetMute(on, ptr::null())?;
         }
         Ok(endpoint.GetMute()?.as_bool())
     }
@@ -136,7 +138,7 @@ fn snapshot() -> Value {
         .and_then(|m| m.NotificationMode())
         .ok()
         .map(|s| s != ToastNotificationMode::Unrestricted);
-    json!({"wifi":wifi,"bluetooth":bluetooth,"airplane":airplane,"energy":energy,"night":night(),"quiet":quiet,"mute":mute(false).ok()})
+    json!({"wifi":wifi,"bluetooth":bluetooth,"airplane":airplane,"energy":energy,"night":night(),"quiet":quiet,"mute":mute(None).ok()})
 }
 
 pub struct Monitor {
@@ -167,7 +169,7 @@ impl Monitor {
     }
 }
 
-fn toggle_radio(kind: RadioKind) -> Result<bool, String> {
+fn set_radio(kind: RadioKind, on: bool) -> Result<bool, String> {
     let err = |e: windows::core::Error| e.to_string();
     let access = Radio::RequestAccessAsync()
         .and_then(|op| op.get())
@@ -188,11 +190,10 @@ fn toggle_radio(kind: RadioKind) -> Result<bool, String> {
             Some((r, on))
         })
         .ok_or("不可用")?;
-    let target = if previous {
-        RadioState::Off
-    } else {
-        RadioState::On
-    };
+    if previous == on {
+        return Ok(on);
+    }
+    let target = if on { RadioState::On } else { RadioState::Off };
     if radio
         .SetStateAsync(target)
         .and_then(|op| op.get())
@@ -204,7 +205,7 @@ fn toggle_radio(kind: RadioKind) -> Result<bool, String> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         if radio.State().map_err(err)? == target {
-            return Ok(!previous);
+            return Ok(on);
         }
         if Instant::now() >= deadline {
             return Err("系统未确认切换".into());
@@ -213,14 +214,56 @@ fn toggle_radio(kind: RadioKind) -> Result<bool, String> {
     }
 }
 
-pub fn control(i: usize) -> Result<bool, String> {
+// A synchronous shell or UI Automation call can outlive its own polling deadline.
+pub fn run_worker(i: usize, target: bool) -> Result<bool, String> {
+    use std::{io::Read, process::Stdio};
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = vi_radio::player::hidden(exe)
+        .args(["--set-control", &i.to_string(), &target.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if !status.success() {
+                return Err("系统开关进程已退出".into());
+            }
+            let mut reply = String::new();
+            child
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut reply)
+                .map_err(|e| e.to_string())?;
+            return serde_json::from_str(&reply).map_err(|e| e.to_string())?;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("系统未确认切换".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub fn control(i: usize, target: bool) -> Result<bool, String> {
     Apartment::enter()
         .map_err(|e| e.to_string())
         .and_then(|_apartment| match i {
-            1 => toggle_radio(RadioKind::WiFi),
-            2 => toggle_radio(RadioKind::Bluetooth),
-            3..=6 => settings_control::toggle(i),
-            7 => mute(true).map_err(|e| e.to_string()),
+            1 => set_radio(RadioKind::WiFi, target),
+            2 => set_radio(RadioKind::Bluetooth, target),
+            3..=5 => settings_control::set(i, target),
+            6 => match quiet_hours::set(target) {
+                Ok(on) => Ok(on),
+                Err(e) if matches!(e.code().0 as u32, 0x80040154 | 0x80004002) => {
+                    settings_control::set(i, target)
+                }
+                Err(e) => Err(e.to_string()),
+            },
+            7 => mute(Some(target)).map_err(|e| e.to_string()),
             _ => Err("不可用".into()),
         })
 }

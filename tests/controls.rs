@@ -40,14 +40,14 @@ fn switches_and_restores_selected_control() {
     };
     let original = sample();
     let start = Instant::now();
-    let changed = system::control(index).unwrap();
+    let changed = system::control(index, !original).unwrap();
     eprintln!(
         "control {index} {changed} {:.1} ms",
         start.elapsed().as_secs_f64() * 1000.
     );
     let observed = sample();
     let start = Instant::now();
-    let restored = system::control(index).unwrap();
+    let restored = system::control(index, original).unwrap();
     eprintln!(
         "control {index} {restored} {:.1} ms",
         start.elapsed().as_secs_f64() * 1000.

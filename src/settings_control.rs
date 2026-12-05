@@ -135,7 +135,7 @@ fn read(
     }
 }
 
-pub fn toggle(index: usize) -> Result<bool, String> {
+pub fn set(index: usize, target: bool) -> Result<bool, String> {
     let (page, id) = match index {
         3 => (
             "network-airplanemode",
@@ -171,11 +171,11 @@ pub fn toggle(index: usize) -> Result<bool, String> {
         }
         thread::sleep(Duration::from_millis(200));
     }
-    let mut original = None;
+    let mut toggled = false;
     let mut window = None;
     let result = loop {
         if Instant::now() >= deadline {
-            break Err(if original.is_some() {
+            break Err(if toggled {
                 "系统未确认切换"
             } else {
                 "不可用"
@@ -194,10 +194,10 @@ pub fn toggle(index: usize) -> Result<bool, String> {
         let Some((item, enabled)) = read(&ui, &root, index, id) else {
             continue;
         };
-        if let Some(previous) = original {
-            if enabled != previous {
-                break Ok(enabled);
-            }
+        if enabled == target {
+            break Ok(enabled);
+        }
+        if toggled {
             continue;
         }
         if !unsafe { item.CurrentIsEnabled() }.is_ok_and(|v| v.as_bool()) {
@@ -215,7 +215,7 @@ pub fn toggle(index: usize) -> Result<bool, String> {
         if let Err(e) = action {
             break Err(e.to_string());
         }
-        original = Some(enabled);
+        toggled = true;
     };
     if before.is_none()
         && let Some(hwnd) = window
