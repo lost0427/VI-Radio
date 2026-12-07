@@ -70,7 +70,7 @@ struct Overlay {
     monitor: Option<system::Monitor>,
     hardware: Option<hardware::Monitor>,
     metrics: serde_json::Value,
-    switching: bool,
+    switching: [bool; 8],
     requested: [Option<bool>; 8],
     logo: Option<Arc<RenderImage>>,
     update_rx: Option<std::sync::mpsc::Receiver<String>>,
@@ -210,7 +210,7 @@ impl Overlay {
             song: String::new(),
             monitor,
             metrics: serde_json::Value::Null,
-            switching: false,
+            switching: [false; 8],
             requested: [None; 8],
             logo: None,
             update_rx: None,
@@ -397,26 +397,23 @@ impl Overlay {
             .or_else(|| system::state(&self.metrics, index))
     }
 
-    fn apply_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.switching {
+    fn apply_control(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Airplane mode changes the Wi-Fi and Bluetooth radios as one system operation.
+        let group = if (1..=3).contains(&i) { 1 } else { i };
+        if self.switching[group] {
             return;
         }
-        let Some((i, target)) = self
-            .requested
-            .iter()
-            .enumerate()
-            .find_map(|(i, &v)| v.map(|on| (i, on)))
-        else {
+        let Some(target) = self.requested[i] else {
             return;
         };
-        self.switching = true;
+        self.switching[group] = true;
         let job = cx
             .background_executor()
             .spawn(async move { system::run_worker(i, target) });
         cx.spawn_in(window, async move |view, cx| {
             let result = job.await;
             let _ = view.update_in(cx, |v, w, cx| {
-                v.switching = false;
+                v.switching[group] = false;
                 let current =
                     v.visible && v.mode == 0 && v.selected[0] == i && v.settings.is_none();
                 if v.requested[i] == Some(target) {
@@ -430,12 +427,14 @@ impl Overlay {
                 if v.visible {
                     v.monitor = Some(system::Monitor::start());
                 }
-                if current && (3..=5).contains(&i) && desktop::foreground() != desktop::hwnd(w) {
-                    desktop::show(w, v.area, cx);
-                    w.focus(&v.focus, cx);
-                }
                 cx.notify();
-                v.apply_controls(w, cx);
+                if group == 1 {
+                    if let Some(next) = (1..=3).find(|&j| v.requested[j].is_some()) {
+                        v.apply_control(next, w, cx);
+                    }
+                } else {
+                    v.apply_control(i, w, cx);
+                }
             });
         })
         .detach();
@@ -450,7 +449,7 @@ impl Overlay {
             } else if let Some(on) = self.control_state(i) {
                 self.requested[i] = Some(!on);
                 cx.notify();
-                self.apply_controls(window, cx);
+                self.apply_control(i, window, cx);
             }
             return;
         }
