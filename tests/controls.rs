@@ -35,25 +35,29 @@ fn switches_and_restores_selected_control() {
     let index: usize = std::env::var("VI_CONTROL_TEST").unwrap().parse().unwrap();
     let sample = || {
         let monitor = system::Monitor::start();
-        let values = monitor.events.recv_timeout(Duration::from_secs(5)).unwrap();
-        system::state(&values, index).unwrap()
+        let values = monitor.events.recv_timeout(Duration::from_secs(5)).ok()?;
+        system::state(&values, index)
     };
-    let original = sample();
-    let start = Instant::now();
-    let changed = system::control(index, !original).unwrap();
-    eprintln!(
-        "control {index} {changed} {:.1} ms",
-        start.elapsed().as_secs_f64() * 1000.
-    );
+    let switch = |target: bool| -> Result<bool, String> {
+        let Some(exe) = std::env::var_os("VI_CONTROL_EXE").or_else(|| {
+            option_env!("CARGO_BIN_EXE_vi-radio")
+                .filter(|path| std::path::Path::new(path).is_file())
+                .map(Into::into)
+        }) else {
+            return system::control(index, target);
+        };
+        let output = std::process::Command::new(exe)
+            .args(["--set-control", &index.to_string(), &target.to_string()])
+            .output()
+            .map_err(|e| e.to_string())?;
+        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?
+    };
+    let original = sample().expect("control unavailable");
+    let changed = switch(!original);
     let observed = sample();
-    let start = Instant::now();
-    let restored = system::control(index, original).unwrap();
-    eprintln!(
-        "control {index} {restored} {:.1} ms",
-        start.elapsed().as_secs_f64() * 1000.
-    );
+    let restored = switch(original);
     assert_eq!(
         (changed, observed, restored, sample()),
-        (!original, !original, original, original)
+        (Ok(!original), Some(!original), Ok(original), Some(original))
     );
 }
