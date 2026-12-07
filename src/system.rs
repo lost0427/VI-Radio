@@ -8,7 +8,6 @@ use std::{
 use vi_radio::apartment::Apartment;
 use windows::{
     Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
-    UI::Notifications::{ToastNotificationManager, ToastNotificationMode},
     Win32::{
         Media::Audio::{
             Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia,
@@ -19,8 +18,11 @@ use windows::{
 };
 use windows_sys::{Win32::System::Registry::*, core::w};
 
+#[path = "native_setting.rs"]
+mod native_setting;
 #[path = "quiet_hours.rs"]
 mod quiet_hours;
+use native_setting::Switch;
 #[path = "settings_control.rs"]
 mod settings_control;
 
@@ -43,23 +45,6 @@ fn radio_enabled(state: RadioState) -> Option<bool> {
         RadioState::Off => Some(false),
         _ => None,
     }
-}
-
-fn power_flag(path: *const u16, name: *const u16) -> Option<u32> {
-    let mut value = 0u32;
-    let mut size = 4;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            path,
-            name,
-            RRF_RT_REG_DWORD,
-            ptr::null_mut(),
-            (&raw mut value).cast(),
-            &mut size,
-        )
-    };
-    (status == 0).then_some(value)
 }
 
 fn night() -> Option<bool> {
@@ -121,23 +106,9 @@ fn snapshot() -> Value {
             }
         }
     }
-    let airplane = power_flag(
-        w!(r"SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState"),
-        ptr::null(),
-    )
-    .map(|v| v != 0);
-    let energy = match power_flag(
-        w!(r"SYSTEM\CurrentControlSet\Control\Power"),
-        w!("EnergySaverState"),
-    ) {
-        Some(1) => Some(true),
-        Some(2) => Some(false),
-        _ => None,
-    };
-    let quiet = ToastNotificationManager::GetDefault()
-        .and_then(|m| m.NotificationMode())
-        .ok()
-        .map(|s| s != ToastNotificationMode::Unrestricted);
+    let airplane = Switch::Airplane.control(None).ok();
+    let energy = Switch::Energy.control(None).ok();
+    let quiet = quiet_hours::control(None).ok();
     json!({"wifi":wifi,"bluetooth":bluetooth,"airplane":airplane,"energy":energy,"night":night(),"quiet":quiet,"mute":mute(None).ok()})
 }
 
@@ -255,14 +226,14 @@ pub fn control(i: usize, target: bool) -> Result<bool, String> {
         .and_then(|_apartment| match i {
             1 => set_radio(RadioKind::WiFi, target),
             2 => set_radio(RadioKind::Bluetooth, target),
-            3..=5 => settings_control::set(i, target),
-            6 => match quiet_hours::set(target) {
-                Ok(on) => Ok(on),
-                Err(e) if matches!(e.code().0 as u32, 0x80040154 | 0x80004002) => {
-                    settings_control::set(i, target)
-                }
-                Err(e) => Err(e.to_string()),
-            },
+            3 => Switch::Airplane
+                .control(Some(target))
+                .map_err(|e| e.to_string()),
+            4 => Switch::Energy
+                .control(Some(target))
+                .map_err(|e| e.to_string()),
+            5 => settings_control::set(i, target),
+            6 => quiet_hours::control(Some(target)).map_err(|e| e.to_string()),
             7 => mute(Some(target)).map_err(|e| e.to_string()),
             _ => Err("不可用".into()),
         })
