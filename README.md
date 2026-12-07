@@ -17,7 +17,7 @@ Build the compact FFmpeg and SDL tools with `bash scripts/build-audio-tools.sh` 
 
 Alternatively, build from WSL with Rust, `gcc-mingw-w64-x86-64-posix`, `g++-mingw-w64-x86-64-posix`, and the Windows SDK installed. Run `rustup target add x86_64-pc-windows-gnu` and `bash scripts/build-windows.sh` from the checkout. This builds Cargo's host tools on Linux and embeds DirectX shaders compiled by the Windows SDK. The resulting Windows executable is in `target/release`.
 
-Use **Alt+Shift+R** to show or hide the overlay. Use up/down to switch modes, left/right to browse, Space or Enter to confirm, and Tab to cycle system information. Clicking a tile activates it immediately. Esc or a click on the central background returns to the previous window while playback continues.
+Use **Alt+Shift+R** to show or hide the overlay. Use up/down to switch modes, left/right to browse, Space or Enter to confirm, and Tab to cycle system information. Clicking a tile activates it immediately. Esc or a click on the central background returns to the previous window while playback continues. Switching to another app with Alt+Tab also hides the overlay and leaves focus in the app you selected.
 
 Click the VI-Radio tray icon to show the overlay. Right-click it to show or hide the overlay, open settings, stop playback, or quit. Settings also opens from the first computer tile and has a Quit button below Updates. Page Up/Down changes categories and Delete resets the selected item. Launching the app a second time displays an information dialog and leaves playback alone.
 

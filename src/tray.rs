@@ -38,6 +38,7 @@ pub fn acquire_instance() -> io::Result<Option<OwnedHandle>> {
 #[derive(Clone, Copy)]
 pub enum Action {
     Toggle,
+    Deactivated,
     Show,
     Settings,
     Stop,

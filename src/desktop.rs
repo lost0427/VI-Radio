@@ -41,6 +41,12 @@ unsafe extern "system" fn messages(
     _: usize,
 ) -> LRESULT {
     let action = match msg {
+        WM_ACTIVATEAPP if wp == 0 => {
+            if let Some(tx) = ACTIONS.get() {
+                let _ = tx.try_send(Action::Deactivated);
+            }
+            return unsafe { DefSubclassProc(w, msg, wp, lp) };
+        }
         WM_HOTKEY if wp == HOTKEY as usize => Some(Action::Toggle),
         tray::CALLBACK => match lp as u32 & 0xffff {
             NIN_SELECT | WM_LBUTTONUP | 0x401 => Some(Action::Show),
@@ -201,10 +207,18 @@ pub fn show(window: &mut Window, area: RECT, cx: &mut App) {
     window.bounds_changed(cx);
 }
 
-pub fn hide(w: HWND, previous: HWND) {
+pub fn hide(w: HWND, restore_focus: Option<HWND>) {
     unsafe {
-        ShowWindow(w, SW_HIDE);
-        if IsWindow(previous) != 0 {
+        SetWindowPos(
+            w,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+        if let Some(previous) = restore_focus.filter(|&hwnd| IsWindow(hwnd) != 0) {
             SetForegroundWindow(previous);
         }
     }

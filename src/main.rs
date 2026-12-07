@@ -229,6 +229,11 @@ impl Overlay {
     ) {
         match action {
             tray::Action::Toggle => self.toggle(window, cx),
+            tray::Action::Deactivated => {
+                if self.visible && desktop::foreground() != desktop::hwnd(window) {
+                    self.hide(window, None, cx);
+                }
+            }
             tray::Action::Show | tray::Action::Settings => {
                 if !desktop::is_shown(desktop::hwnd(window)) {
                     self.toggle(window, cx);
@@ -265,21 +270,26 @@ impl Overlay {
         cx.quit();
     }
 
+    fn hide(&mut self, window: &mut Window, restore_focus: Option<HWND>, cx: &mut Context<Self>) {
+        let w = desktop::hwnd(window);
+        self.visible = false;
+        self.settings = None;
+        if self.live {
+            desktop::exclude_capture(w, false);
+            self.live = false;
+        }
+        self.monitor = None;
+        self.hardware = None;
+        desktop::hide(w, restore_focus);
+        if let Some(bg) = self.background.take() {
+            cx.drop_image(bg, Some(window));
+        }
+    }
+
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let w = desktop::hwnd(window);
-        let was_shown = desktop::is_shown(w);
-        if was_shown {
-            self.settings = None;
-            if self.live {
-                desktop::exclude_capture(w, false);
-                self.live = false;
-            }
-            self.monitor = None;
-            self.hardware = None;
-            desktop::hide(w, self.previous);
-            if let Some(bg) = self.background.take() {
-                cx.drop_image(bg, Some(window));
-            }
+        if desktop::is_shown(w) {
+            self.hide(window, Some(self.previous), cx);
         } else {
             self.monitor = Some(system::Monitor::start());
             self.hardware = self.prefs.status.then(hardware::Monitor::start);
@@ -293,8 +303,8 @@ impl Overlay {
             self.live = self.prefs.blur_mode != 1 && desktop::exclude_capture(w, true);
             desktop::show(window, self.area, cx);
             window.focus(&self.focus, cx);
+            self.visible = true;
         }
-        self.visible = !was_shown;
         cx.notify();
     }
 
