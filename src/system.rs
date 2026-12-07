@@ -23,8 +23,6 @@ mod native_setting;
 #[path = "quiet_hours.rs"]
 mod quiet_hours;
 use native_setting::Switch;
-#[path = "settings_control.rs"]
-mod settings_control;
 
 fn mute(target: Option<bool>) -> windows::core::Result<bool> {
     unsafe {
@@ -44,6 +42,23 @@ fn radio_enabled(state: RadioState) -> Option<bool> {
         RadioState::On => Some(true),
         RadioState::Off => Some(false),
         _ => None,
+    }
+}
+
+fn energy_override_on() -> bool {
+    let mut state = 0u32;
+    let mut size = 4;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SYSTEM\CurrentControlSet\Control\Power"),
+            w!("EnergySaverState"),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&raw mut state).cast(),
+            &mut size,
+        ) == 0
+            && state == 1
     }
 }
 
@@ -109,7 +124,7 @@ fn snapshot() -> Value {
     let airplane = Switch::Airplane.control(None).ok();
     let energy = Switch::Energy.control(None).ok();
     let quiet = quiet_hours::control(None).ok();
-    json!({"wifi":wifi,"bluetooth":bluetooth,"airplane":airplane,"energy":energy,"night":night(),"quiet":quiet,"mute":mute(None).ok()})
+    json!({"wifi":wifi,"bluetooth":bluetooth,"airplane":airplane,"energy":energy,"night":Switch::NightLight.control(None).ok(),"quiet":quiet,"mute":mute(None).ok()})
 }
 
 pub struct Monitor {
@@ -185,7 +200,7 @@ fn set_radio(kind: RadioKind, on: bool) -> Result<bool, String> {
     }
 }
 
-// A synchronous shell or UI Automation call can outlive its own polling deadline.
+// A synchronous Windows call can outlive its own polling deadline.
 pub fn run_worker(i: usize, target: bool) -> Result<bool, String> {
     use std::{io::Read, process::Stdio};
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -232,7 +247,9 @@ pub fn control(i: usize, target: bool) -> Result<bool, String> {
             4 => Switch::Energy
                 .control(Some(target))
                 .map_err(|e| e.to_string()),
-            5 => settings_control::set(i, target),
+            5 => Switch::NightLight
+                .control(Some(target))
+                .map_err(|e| e.to_string()),
             6 => quiet_hours::control(Some(target)).map_err(|e| e.to_string()),
             7 => mute(Some(target)).map_err(|e| e.to_string()),
             _ => Err("不可用".into()),

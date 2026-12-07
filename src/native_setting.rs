@@ -36,12 +36,14 @@ unsafe impl Interface for Setting {
 pub enum Switch {
     Energy,
     Airplane,
+    NightLight,
 }
 
 impl Switch {
     pub fn control(&self, target: Option<bool>) -> Result<bool> {
         static ENERGY: OnceLock<Result<GetSetting>> = OnceLock::new();
         static AIRPLANE: OnceLock<Result<GetSetting>> = OnceLock::new();
+        static NIGHT: OnceLock<Result<GetSetting>> = OnceLock::new();
         let (entry, dll, id) = match self {
             Self::Energy => (
                 &ENERGY,
@@ -53,6 +55,11 @@ impl Switch {
                 w!("NetworkMobileSettings.dll"),
                 "SystemSettings_Radio_IsAirplaneModeEnabled_SettingsApp",
             ),
+            Self::NightLight => (
+                &NIGHT,
+                w!("SettingsHandlers_Display.dll"),
+                "SystemSettings_Display_BlueLight_ManualToggleQuickAction",
+            ),
         };
         let open = entry.get_or_init(|| load(dll)).clone()?;
         let mut raw = None;
@@ -60,6 +67,11 @@ impl Switch {
         let item: Setting = raw.ok_or_else(Error::empty)?.cast()?;
         let key = HSTRING::from("Value");
         let read = || unsafe {
+            if matches!(self, Self::NightLight) {
+                // The display handler reports false until its asynchronous initialization completes.
+                return super::night()
+                    .ok_or_else(|| Error::new(HRESULT(0x80004005u32 as i32), "夜间模式不可用"));
+            }
             let mut result = None;
             (item.vtable().get)(item.as_raw(), (&key).into(), &mut result).ok()?;
             result
@@ -67,18 +79,35 @@ impl Switch {
                 .cast::<IPropertyValue>()?
                 .GetBoolean()
         };
-        let current = read()?;
+        let start = Instant::now();
+        let mut current = read()?;
+        // A newly opened power handler initially reports false even with the manual override on.
+        while matches!(self, Self::Energy) && !current && super::energy_override_on() {
+            if start.elapsed() >= Duration::from_secs(2) {
+                return Err(Error::new(
+                    HRESULT(0x800705b4u32 as i32),
+                    "无法确认节能模式状态",
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+            current = read()?;
+        }
         let Some(on) = target.filter(|&on| on != current) else {
             return Ok(current);
         };
         let value = PropertyValue::CreateBoolean(on)?;
-        unsafe { (item.vtable().set)(item.as_raw(), (&key).into(), value.as_raw()).ok()? };
-        let start = Instant::now();
+        let write =
+            || unsafe { (item.vtable().set)(item.as_raw(), (&key).into(), value.as_raw()).ok() };
+        write()?;
         while read()? != on {
             if start.elapsed() >= Duration::from_secs(2) {
                 return Err(Error::new(HRESULT(0x800705b4u32 as i32), "系统未确认切换"));
             }
-            thread::sleep(Duration::from_millis(15));
+            thread::sleep(Duration::from_millis(40));
+            // The display service can acknowledge a write before loading its current state.
+            if matches!(self, Self::NightLight) && read()? != on {
+                write()?;
+            }
         }
         Ok(on)
     }

@@ -41,6 +41,6 @@ Preferences are in `settings.json`. Set `VI_RADIO_HOME` to use a separate data d
 cargo test --locked --no-default-features
 ```
 
-These tests cover broadcast boundaries, PCM gain, update integrity and native local playback. The playback test uses FFmpeg and a dummy audio device. The seven computer controls are sampled together by Rust while the overlay is visible. Wi-Fi, Bluetooth and system mute use Windows APIs directly. Do Not Disturb uses the Windows Quiet Hours service and falls back to Settings when that interface is unavailable. Airplane mode, energy saver and night light operate the corresponding Windows Settings controls. Tiles show the requested state immediately and reconcile with Windows after the change. The energy saver tile toggles “Always use energy saver”. Windows policies or differences between OS builds can make a control unavailable.
+These tests cover broadcast boundaries, PCM gain, update integrity and native local playback. The playback test uses FFmpeg and a dummy audio device. All seven computer tiles use Windows APIs directly. Do Not Disturb uses the Quiet Hours service. Airplane mode, energy saver and night light use internal Windows settings handlers. Energy saver controls “Always use energy saver”. Tiles show the requested state immediately and reconcile with Windows after the change. Windows policies or differences between OS builds can make a control unavailable.
 
 The catalog includes 22 supplied station logos and two station-name covers. Brand outlines are derived from [Simple Icons](https://simpleicons.org/).
