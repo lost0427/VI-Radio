@@ -300,8 +300,8 @@ pub fn metric(data: &Value, i: usize) -> String {
         return "—".into();
     };
     match i {
-        7 | 8 if v < 1048576. => format!("{:.1} KiB/s", v / 1024.),
-        7 | 8 => format!("{:.1} MiB/s", v / 1048576.),
+        6 | 7 | 8 if v < 1048576. => format!("{:.1} KiB/s", v / 1024.),
+        6 | 7 | 8 => format!("{:.1} MiB/s", v / 1048576.),
         10 => format!("{:.2} GiB", v / 1073741824.),
         _ => format!("{v:.0}%"),
     }

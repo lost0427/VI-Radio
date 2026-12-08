@@ -35,7 +35,7 @@ const INFO: [&str; 11] = [
     "电源状态",
     "CPU 占用",
     "内存占用",
-    "磁盘占用",
+    "磁盘读取",
     "网络接收",
     "网络发送",
     "GPU 占用",
@@ -85,6 +85,49 @@ fn artwork(bytes: &[u8]) -> Option<Arc<RenderImage>> {
         pixel.0.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(im)])))
+}
+
+// Match the lowercase SystemManufacturer against each brand's aliases.
+const BRANDS: &[(&[&str], &[u8])] = &[
+    (&["asus"], include_bytes!("../assets/brands/asus.png")),
+    (&["acer"], include_bytes!("../assets/brands/acer.png")),
+    (&["lenovo"], include_bytes!("../assets/brands/lenovo.png")),
+    (&["alienware"], include_bytes!("../assets/brands/alienware.png")),
+    (&["dell"], include_bytes!("../assets/brands/dell.png")),
+    (&["hp", "hewlett"], include_bytes!("../assets/brands/hp.png")),
+    (
+        &["microsoft"],
+        include_bytes!("../assets/brands/microsoft.png"),
+    ),
+    (&["apple"], include_bytes!("../assets/brands/apple.png")),
+    (&["micro-star", "msi"], include_bytes!("../assets/brands/msi.png")),
+    (&["samsung"], include_bytes!("../assets/brands/samsung.png")),
+    (
+        &["lg electronics"],
+        include_bytes!("../assets/brands/lg.png"),
+    ),
+    (&["razer"], include_bytes!("../assets/brands/razer.png")),
+    (&["sony"], include_bytes!("../assets/brands/sony.png")),
+    (&["toshiba"], include_bytes!("../assets/brands/toshiba.png")),
+    (&["fujitsu"], include_bytes!("../assets/brands/fujitsu.png")),
+    (
+        &["panasonic"],
+        include_bytes!("../assets/brands/panasonic.png"),
+    ),
+    (&["google"], include_bytes!("../assets/brands/google.png")),
+    (
+        &["framework"],
+        include_bytes!("../assets/brands/framework.png"),
+    ),
+    (&["system76"], include_bytes!("../assets/brands/system76.png")),
+    (&["valve"], include_bytes!("../assets/brands/valve.png")),
+];
+
+fn brand_logo(brand: &str) -> Option<Arc<RenderImage>> {
+    BRANDS
+        .iter()
+        .find(|(fits, _)| fits.iter().any(|name| brand.contains(name)))
+        .and_then(|(_, bytes)| artwork(bytes))
 }
 
 impl Overlay {
@@ -365,22 +408,7 @@ impl Overlay {
         {
             if data.get("brand").is_some() && self.metrics["brand"] != data["brand"] {
                 let brand = data["brand"].as_str().unwrap_or("").to_lowercase();
-                let brands: [(&str, &[u8]); 7] = [
-                    ("asus", include_bytes!("../assets/brands/asus.png")),
-                    ("acer", include_bytes!("../assets/brands/acer.png")),
-                    ("lenovo", include_bytes!("../assets/brands/lenovo.png")),
-                    ("dell", include_bytes!("../assets/brands/dell.png")),
-                    ("hp", include_bytes!("../assets/brands/hp.png")),
-                    (
-                        "microsoft",
-                        include_bytes!("../assets/brands/microsoft.png"),
-                    ),
-                    ("apple", include_bytes!("../assets/brands/apple.png")),
-                ];
-                self.logo = brands
-                    .iter()
-                    .find(|(name, _)| brand.contains(name))
-                    .and_then(|(_, b)| artwork(b));
+                self.logo = brand_logo(&brand);
             }
             if let serde_json::Value::Object(fields) = data {
                 for (key, value) in fields {

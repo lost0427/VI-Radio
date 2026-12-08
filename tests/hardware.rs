@@ -13,7 +13,7 @@ fn receives_fresh_samples() {
         for key in ["memory", "disk", "cpu", "rx", "tx", "gpu", "vram"] {
             if let Some(value) = data[key].as_f64() {
                 assert!(value.is_finite() && value >= 0.);
-                if matches!(key, "memory" | "disk" | "cpu" | "gpu") {
+                if matches!(key, "memory" | "cpu" | "gpu") {
                     assert!(value <= 100.);
                 }
                 missing.retain(|k| *k != key);

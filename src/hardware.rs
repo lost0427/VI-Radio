@@ -11,7 +11,6 @@ use windows_sys::{
     Win32::{
         Foundation::FILETIME,
         NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK},
-        Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
             Performance::*,
             Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
@@ -66,7 +65,7 @@ fn manufacturer() -> Option<String> {
     })
 }
 
-fn instant_stats(drive: &[u16]) -> Value {
+fn instant_stats() -> Value {
     let mut mem = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
@@ -84,11 +83,7 @@ fn instant_stats(drive: &[u16]) -> Value {
             _ => None,
         }
     };
-    let (mut total, mut free) = (0, 0);
-    let have_disk =
-        unsafe { GetDiskFreeSpaceExW(drive.as_ptr(), ptr::null_mut(), &mut total, &mut free) } != 0;
-    let disk = (have_disk && total > 0).then(|| 100. * (1. - free as f64 / total as f64));
-    json!({"memory":memory,"disk":disk,"battery":battery,"percent":(power.BatteryLifePercent <= 100).then_some(power.BatteryLifePercent)})
+    json!({"memory":memory,"battery":battery,"percent":(power.BatteryLifePercent <= 100).then_some(power.BatteryLifePercent)})
 }
 
 fn cpu_times() -> Option<(u64, u64)> {
@@ -116,14 +111,7 @@ fn interfaces() -> Option<HashMap<u64, (u64, u64)>> {
 }
 
 fn sample_basic(tx: Sender<Value>, stop: Receiver<()>) {
-    let drive: Vec<_> = format!(
-        "{}\\",
-        std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())
-    )
-    .encode_utf16()
-    .chain(Some(0))
-    .collect();
-    let mut first = instant_stats(&drive);
+    let mut first = instant_stats();
     first["brand"] = manufacturer().into();
     first["user"] = std::env::var("USERNAME").ok().into();
     if tx.send(first).is_err() {
@@ -134,7 +122,7 @@ fn sample_basic(tx: Sender<Value>, stop: Receiver<()>) {
     let mut last = Instant::now();
     let mut interval = FIRST_INTERVAL;
     while stop.recv_timeout(interval) == Err(mpsc::RecvTimeoutError::Timeout) {
-        let mut data = instant_stats(&drive);
+        let mut data = instant_stats();
         let next_cpu = cpu_times();
         let next_net = interfaces();
         let now = Instant::now();
@@ -207,10 +195,21 @@ fn counter_values(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
     }
 }
 
+fn counter_value(counter: PDH_HCOUNTER) -> Option<f64> {
+    if counter.is_null() {
+        return None;
+    }
+    let mut value = PDH_FMT_COUNTERVALUE::default();
+    (unsafe { PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, ptr::null_mut(), &mut value) }
+        == 0)
+        .then(|| unsafe { value.Anonymous.doubleValue })
+}
+
 fn sample_gpu(tx: Sender<Value>, stop: Receiver<()>) {
     let mut query = ptr::null_mut();
     let mut engines = ptr::null_mut();
     let mut memory = ptr::null_mut();
+    let mut read = ptr::null_mut();
     unsafe {
         if PdhOpenQueryW(ptr::null(), 0, &mut query) != 0 {
             return;
@@ -227,9 +226,15 @@ fn sample_gpu(tx: Sender<Value>, stop: Receiver<()>) {
             0,
             &mut memory,
         );
+        PdhAddEnglishCounterW(
+            query,
+            w!(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"),
+            0,
+            &mut read,
+        );
     }
     let mut interval = FIRST_INTERVAL;
-    while !engines.is_null() || !memory.is_null() {
+    while !engines.is_null() || !memory.is_null() || !read.is_null() {
         let collected = unsafe { PdhCollectQueryData(query) } == 0;
         let gpu = collected
             .then(|| counter_values(engines))
@@ -251,7 +256,11 @@ fn sample_gpu(tx: Sender<Value>, stop: Receiver<()>) {
             .then(|| counter_values(memory))
             .flatten()
             .map(|values| values.iter().map(|v| v.1).sum::<f64>());
-        if tx.send(json!({"gpu":gpu,"vram":vram})).is_err()
+        let disk = collected
+            .then(|| counter_value(read))
+            .flatten()
+            .map(|value| value.max(0.));
+        if tx.send(json!({"gpu":gpu,"vram":vram,"disk":disk})).is_err()
             || stop.recv_timeout(interval) != Err(mpsc::RecvTimeoutError::Timeout)
         {
             break;

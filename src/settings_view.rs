@@ -89,8 +89,8 @@ impl Overlay {
         if !st.detail {
             let count = GROUPS.len() + 1;
             match action {
-                Some(1) => self.group((g + count - 1) % count, false),
-                Some(2) => self.group((g + 1) % count, false),
+                Some(1 | 3) => self.group((g + count - 1) % count, false),
+                Some(2 | 4) => self.group((g + 1) % count, false),
                 Some(5) if !e.is_held => self.open_menu_item(g, w, cx),
                 Some(6) => self.settings = None,
                 _ => {}
