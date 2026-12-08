@@ -21,6 +21,20 @@ pub fn hidden(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+// Prefer the small audio helper next to the main executable; fall back to
+// re-running this executable in worker mode when it is not packaged.
+pub fn worker_command() -> io::Result<Command> {
+    let current = std::env::current_exe()?;
+    let helper = current.with_file_name("vi-radio-audio.exe");
+    if helper.is_file() {
+        Ok(hidden(helper))
+    } else {
+        let mut command = hidden(current);
+        command.arg("--audio-worker");
+        Ok(command)
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Event {
     pub event: String,
@@ -35,9 +49,8 @@ pub struct Player {
 
 impl Player {
     pub fn start(home: &Path, request: serde_json::Value) -> io::Result<Self> {
-        let mut command = hidden(std::env::current_exe()?);
+        let mut command = worker_command()?;
         command
-            .arg("--audio-worker")
             .env("VI_RADIO_HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -106,8 +119,40 @@ pub fn request(
     gugu: bool,
     network: serde_json::Value,
     volume: u8,
+    quality: usize,
 ) -> serde_json::Value {
-    json!({"tracks":tracks,"epoch_ms":epoch,"gugu":gugu,"network":network,"volume":volume})
+    json!({"tracks":tracks,"epoch_ms":epoch,"gugu":gugu,"network":network,"volume":volume,"quality":quality})
+}
+
+// Resolve one track into the shared cache without starting playback.
+pub fn warm(
+    tracks: &[Track],
+    epoch: i64,
+    gugu: bool,
+    network: serde_json::Value,
+    quality: usize,
+) -> serde_json::Value {
+    json!({"tracks":tracks,"epoch_ms":epoch,"gugu":gugu,"network":network,"volume":0,"quality":quality,"warm":true})
+}
+
+pub fn spawn_warm(home: &Path, request: serde_json::Value) {
+    let Ok(mut command) = worker_command() else {
+        return;
+    };
+    command
+        .env("VI_RADIO_HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "{request}");
+    }
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
 }
 
 pub fn local_request(t: &LocalTrack, volume: u8) -> serde_json::Value {

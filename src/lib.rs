@@ -3,15 +3,16 @@ pub mod audio;
 pub mod library;
 pub mod player;
 pub mod preferences;
-mod relay;
 pub mod updates;
 
+#[cfg(feature = "desktop")]
 macro_rules! covers {
     ($($id:literal),+ $(,)?) => {
         &[$(($id, include_bytes!(concat!("../assets/covers/", $id, ".png")).as_slice())),+]
     };
 }
 
+#[cfg(feature = "desktop")]
 pub const COVERS: &[(&str, &[u8])] = covers![
     "dirty-south-classics",
     "emotion-98-3",

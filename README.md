@@ -3,15 +3,19 @@ Windows desktop radio and system controls built with Rust and GPUI Kit. The cata
 
 ## Run on Windows
 
-Extract the Windows ZIP and launch `VI-Radio/vi-radio.exe`. The package includes FFmpeg, ffplay and standalone yt-dlp. Its optional GuguPlayer installer is next to the executable.
+Extract the Windows ZIP and launch `VI-Radio/vi-radio.exe`. The package includes FFmpeg and standalone yt-dlp. Its optional GuguPlayer installer is next to the executable.
 
 ## Build from source
 
-Install the Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Put FFmpeg (including `ffplay.exe`) and the standalone `yt-dlp.exe` on PATH. The Windows `curl.exe` handles proxied media and updates. For the optional GuguPlayer resolver, run `./scripts/install-gugu.ps1` with Python installed. GuguPlayer updates also use Git.
+Install the Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Put FFmpeg and the standalone `yt-dlp.exe` on PATH. The Windows `curl.exe` handles updates. For the optional GuguPlayer resolver, run `./scripts/install-gugu.ps1` with Python installed. GuguPlayer updates also use Git.
 
 ```powershell
+cargo build --locked --release --bin vi-radio
+cargo build --locked --release --no-default-features --bin vi-radio-audio
 cargo run --locked --release --bin vi-radio
 ```
+
+The second build produces the small `vi-radio-audio.exe` helper next to `vi-radio.exe`; the app uses it so playback never reloads the full UI binary.
 
 Build the compact FFmpeg and SDL tools with `bash scripts/build-audio-tools.sh` in WSL (MinGW, make and pkg-config). Run `./scripts/package.ps1` after a release build to create `target/VI-Radio-Windows-x64.zip`. To package an already compiled Windows binary, pass its path with `-App`. To bundle another FFmpeg distribution, pass its executable with `-Ffmpeg`.
 

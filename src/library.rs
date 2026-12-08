@@ -171,6 +171,7 @@ impl Library {
         let path = dir.join(LIBRARY_FILE);
         if !path.exists() {
             fs::create_dir_all(dir.join("covers")).map_err(|e| e.to_string())?;
+            #[cfg(feature = "desktop")]
             for (name, bytes) in super::COVERS {
                 fs::write(dir.join("covers").join(format!("{name}.png")), bytes)
                     .map_err(|e| e.to_string())?;
@@ -212,6 +213,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "desktop")]
     fn first_launch_installs_the_station_catalog() {
         let dir = std::env::temp_dir().join(format!(
             "vi-radio-catalog-{}-{}",

@@ -3,18 +3,25 @@ use crate::{
     player::hidden,
     preferences::Network,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{self, BufRead, Read, Write},
+    mem::size_of,
     path::PathBuf,
     process::{Child, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU8, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::Media::Audio::{
+    CALLBACK_NULL, HWAVEOUT, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR, WHDR_DONE,
+    waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader,
+    waveOutWrite,
 };
 
 #[derive(Deserialize)]
@@ -28,8 +35,12 @@ struct Request {
     gugu: bool,
     #[serde(default)]
     network: Network,
+    #[serde(default)]
+    quality: usize,
+    #[serde(default)]
+    warm: bool,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct Stream {
     pub url: String,
     #[serde(default)]
@@ -50,7 +61,98 @@ impl Drop for Process {
     }
 }
 
-fn resolve(t: &Track, req: &Request) -> io::Result<Stream> {
+// Resolved media URLs stay valid for hours, so reuse them across track
+// changes and worker restarts instead of running the extractor again.
+const CACHE_TTL_MS: i64 = 45 * 60 * 1000;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedStream {
+    url: String,
+    #[serde(default)]
+    http_headers: BTreeMap<String, String>,
+    at: i64,
+}
+
+struct Cache {
+    path: PathBuf,
+    map: Mutex<BTreeMap<String, CachedStream>>,
+}
+impl Cache {
+    fn load(path: PathBuf) -> Self {
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            map: Mutex::new(map),
+        }
+    }
+    fn get(&self, key: &str) -> Option<Stream> {
+        let now = now_ms();
+        let mut map = self.map.lock().ok()?;
+        let entry = map.get(key)?;
+        if now - entry.at > CACHE_TTL_MS {
+            map.remove(key);
+            return None;
+        }
+        Some(Stream {
+            url: entry.url.clone(),
+            http_headers: entry.http_headers.clone(),
+        })
+    }
+    fn put(&self, key: String, stream: &Stream) {
+        let Ok(mut map) = self.map.lock() else {
+            return;
+        };
+        let now = now_ms();
+        map.insert(
+            key,
+            CachedStream {
+                url: stream.url.clone(),
+                http_headers: stream.http_headers.clone(),
+                at: now,
+            },
+        );
+        // Merge entries written by a concurrent warm helper before saving.
+        if let Ok(bytes) = std::fs::read(&self.path) {
+            if let Ok(disk) = serde_json::from_slice::<BTreeMap<String, CachedStream>>(&bytes) {
+                for (key, entry) in disk {
+                    map.entry(key).or_insert(entry);
+                }
+            }
+        }
+        map.retain(|_, entry| now - entry.at <= CACHE_TTL_MS);
+        if let Ok(bytes) = serde_json::to_vec(&*map) {
+            let temp = self
+                .path
+                .with_extension(format!("{}.tmp", std::process::id()));
+            if std::fs::write(&temp, bytes).is_ok() {
+                let _ = std::fs::rename(&temp, &self.path);
+            }
+        }
+    }
+}
+
+fn format_selector(quality: usize) -> (&'static str, Option<&'static str>) {
+    let pair = "bestaudio[protocol=https]/best[protocol=https]";
+    match quality {
+        2 => (pair, Some("+abr,+size")),
+        1 => (pair, Some("abr:128")),
+        _ => (pair, None),
+    }
+}
+
+fn resolve(t: &Track, req: &Request, cache: &Cache) -> io::Result<Stream> {
+    let suffix = if req.gugu {
+        "g".to_string()
+    } else {
+        req.quality.min(2).to_string()
+    };
+    let key = format!("{}|{suffix}", t.id);
+    if let Some(stream) = cache.get(&key) {
+        return Ok(stream);
+    }
     let base = if t.id.starts_with("BV") {
         "https://www.bilibili.com/video/"
     } else {
@@ -78,6 +180,7 @@ fn resolve(t: &Track, req: &Request) -> io::Result<Stream> {
         } else {
             "yt-dlp.exe".into()
         });
+        let (selector, sort) = format_selector(req.quality.min(2));
         cmd.args([
             "--ignore-config",
             "--no-playlist",
@@ -87,11 +190,12 @@ fn resolve(t: &Track, req: &Request) -> io::Result<Stream> {
             "--retries",
             "2",
             "-f",
-            "bestaudio[protocol=https]/best[protocol=https]",
-            "-J",
-            "--",
-        ])
-        .arg(url);
+            selector,
+        ]);
+        if let Some(sort) = sort {
+            cmd.args(["-S", sort]);
+        }
+        cmd.args(["-J", "--"]).arg(url);
         cmd
     };
     crate::preferences::proxy_env(&mut cmd, proxy.as_deref());
@@ -114,44 +218,34 @@ fn resolve(t: &Track, req: &Request) -> io::Result<Stream> {
     if !stream.url.starts_with("https://") {
         return Err(io::Error::other("音源未返回 HTTPS 地址"));
     }
+    cache.put(key, &stream);
     Ok(stream)
 }
 
-// Keep the relay alive while FFmpeg uses its seekable URL.
 struct Decoder {
     process: Process,
-    _relay: Option<crate::relay::Relay>,
 }
 fn decoder(req: &Request, stream: Option<Stream>, i: usize, offset: u64) -> io::Result<Decoder> {
     let mut cmd = hidden("ffmpeg.exe");
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
-    let mut relay = None;
     if let Some(stream) = stream {
         let proxy = req.network.proxy(&stream.url)?;
-        let url = if proxy.as_deref().is_some_and(|p| !p.is_empty()) {
-            let r = crate::relay::Relay::new(stream, proxy)?;
-            let url = r.url.clone();
-            relay = Some(r);
-            url
-        } else {
-            let mut headers = String::new();
-            for (k, v) in stream.http_headers {
-                if k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    && !v.contains(['\r', '\n'])
-                {
-                    headers.push_str(&format!("{k}: {v}\r\n"));
-                }
+        let mut headers = String::new();
+        for (k, v) in &stream.http_headers {
+            if k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !v.contains(['\r', '\n'])
+            {
+                headers.push_str(&format!("{k}: {v}\r\n"));
             }
-            crate::preferences::proxy_env(&mut cmd, proxy.as_deref());
-            cmd.args(["-rw_timeout", "15000000", "-headers", &headers]);
-            stream.url
-        };
-        let duration = req.tracks[i].duration_ms - offset;
+        }
+        crate::preferences::proxy_env(&mut cmd, proxy.as_deref());
+        cmd.args(["-rw_timeout", "15000000", "-headers", &headers]);
+        let duration = req.tracks[i].duration_ms.saturating_sub(offset);
         cmd.args([
             "-ss",
             &format!("{:.3}", offset as f64 / 1000.),
             "-i",
-            &url,
+            &stream.url,
             "-t",
             &format!("{:.3}", duration as f64 / 1000.),
         ]);
@@ -168,7 +262,6 @@ fn decoder(req: &Request, stream: Option<Stream>, i: usize, offset: u64) -> io::
         .spawn()?;
     Ok(Decoder {
         process: Process(child),
-        _relay: relay,
     })
 }
 fn gain(samples: &mut [u8], volume: u8) {
@@ -185,49 +278,200 @@ fn gain(samples: &mut [u8], volume: u8) {
     }
 }
 
-fn play(req: Arc<Request>, volume: &AtomicU8) -> io::Result<()> {
-    let online = req.local.is_none();
-    let mut i = 0;
-    let mut offset = 0;
-    let mut source = if online {
+// Raw PCM output: 48 kHz, 16-bit, stereo.
+const RATE: usize = 48_000;
+const CHANNELS: usize = 2;
+const BYTES_PER_FRAME: usize = CHANNELS * 2;
+const BYTES_PER_SEC: usize = RATE * BYTES_PER_FRAME;
+const BUFFER_BYTES: usize = BYTES_PER_SEC / 10;
+const BUFFER_COUNT: usize = 4;
+
+fn sink() -> io::Result<Box<dyn Write + Send>> {
+    if std::env::var_os("VI_RADIO_NULL_AUDIO").is_some() {
+        return Ok(Box::new(NullSink::default()));
+    }
+    Ok(Box::new(WaveSink::open()?))
+}
+
+// Paces discard writes at the real playback rate so timing logic still holds.
+#[derive(Default)]
+struct NullSink {
+    budget: f64,
+}
+impl Write for NullSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.budget += buf.len() as f64;
+        let millis = (self.budget / (BYTES_PER_SEC as f64 / 1000.)) as u64;
+        if millis > 0 {
+            self.budget -= millis as f64 * (BYTES_PER_SEC as f64 / 1000.);
+            thread::sleep(Duration::from_millis(millis));
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct WaveHandle(HWAVEOUT);
+unsafe impl Send for WaveHandle {}
+
+struct WaveSink {
+    tx: SyncSender<Vec<u8>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl WaveSink {
+    fn open() -> io::Result<Self> {
+        let handle = unsafe { open_device()? };
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(4);
+        let worker = thread::spawn(move || unsafe { pump(handle, rx) });
+        Ok(Self {
+            tx,
+            worker: Some(worker),
+        })
+    }
+}
+impl Write for WaveSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tx
+            .send(buf.to_vec())
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "音频设备已关闭"))?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Drop for WaveSink {
+    fn drop(&mut self) {
+        // Drop the sender first so the pump drains and exits.
+        let (dummy, _) = mpsc::sync_channel(1);
+        drop(std::mem::replace(&mut self.tx, dummy));
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+unsafe fn open_device() -> io::Result<WaveHandle> {
+    let format = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: CHANNELS as u16,
+        nSamplesPerSec: RATE as u32,
+        nAvgBytesPerSec: BYTES_PER_SEC as u32,
+        nBlockAlign: BYTES_PER_FRAME as u16,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    let mut handle: HWAVEOUT = std::ptr::null_mut();
+    let code = unsafe { waveOutOpen(&mut handle, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) };
+    if code != 0 {
+        return Err(io::Error::other(format!("无法打开音频设备（{code}）")));
+    }
+    Ok(WaveHandle(handle))
+}
+
+struct Slot {
+    data: Box<[u8]>,
+    header: Box<WAVEHDR>,
+}
+
+unsafe fn pump(handle: WaveHandle, rx: Receiver<Vec<u8>>) {
+    unsafe {
+    let mut slots: Vec<Slot> = (0..BUFFER_COUNT)
+        .map(|_| {
+            let data = vec![0u8; BUFFER_BYTES].into_boxed_slice();
+            let mut header = Box::new(WAVEHDR::default());
+            header.lpData = data.as_ptr() as _;
+            header.dwBufferLength = BUFFER_BYTES as u32;
+            Slot { data, header }
+        })
+        .collect();
+    let mut prepared = 0;
+    for slot in &mut slots {
+        if waveOutPrepareHeader(handle.0, slot.header.as_mut(), size_of::<WAVEHDR>() as u32) != 0 {
+            break;
+        }
+        prepared += 1;
+    }
+    if prepared == BUFFER_COUNT {
+        let mut pending: VecDeque<u8> = VecDeque::new();
+        let mut queued = [false; BUFFER_COUNT];
+        let mut closed = false;
         loop {
-            i = locate(&req.tracks, req.epoch_ms, now_ms()).0;
-            let stream = resolve(&req.tracks[i], &req)?;
-            let (current, pos) = locate(&req.tracks, req.epoch_ms, now_ms());
-            if current == i {
-                offset = pos;
-                break decoder(&req, Some(stream), i, pos)?;
+            if !closed {
+                loop {
+                    match rx.try_recv() {
+                        Ok(chunk) => pending.extend(chunk),
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut wrote = false;
+            for i in 0..BUFFER_COUNT {
+                let free = !queued[i] || (slots[i].header.dwFlags & WHDR_DONE) != 0;
+                if free && pending.len() >= BUFFER_BYTES {
+                    for (j, byte) in pending.drain(..BUFFER_BYTES).enumerate() {
+                        slots[i].data[j] = byte;
+                    }
+                    slots[i].header.dwFlags &= !WHDR_DONE;
+                    slots[i].header.dwBufferLength = BUFFER_BYTES as u32;
+                    if waveOutWrite(handle.0, slots[i].header.as_mut(), size_of::<WAVEHDR>() as u32)
+                        == 0
+                    {
+                        queued[i] = true;
+                        wrote = true;
+                    }
+                }
+            }
+            let drained = closed && pending.is_empty();
+            let done = slots
+                .iter()
+                .enumerate()
+                .all(|(i, slot)| !queued[i] || (slot.header.dwFlags & WHDR_DONE) != 0);
+            if drained && done {
+                break;
+            }
+            if !wrote {
+                thread::sleep(Duration::from_millis(5));
             }
         }
+    }
+    waveOutReset(handle.0);
+    for slot in &mut slots {
+        waveOutUnprepareHeader(handle.0, slot.header.as_mut(), size_of::<WAVEHDR>() as u32);
+    }
+    waveOutClose(handle.0);
+    }
+}
+
+fn play(req: Arc<Request>, volume: &AtomicU8, cache: Arc<Cache>) -> io::Result<()> {
+    let online = req.local.is_none();
+    let (mut i, mut offset, mut source);
+    if online {
+        let (mut index, mut position) = locate(&req.tracks, req.epoch_ms, now_ms());
+        let mut stream = resolve(&req.tracks[index], &req, &cache)?;
+        // Only re-resolve if the broadcast clock moved past the whole track
+        // while the extractor was running. A single retry, never a loop.
+        if position >= req.tracks[index].duration_ms {
+            let (current, next_position) = locate(&req.tracks, req.epoch_ms, now_ms());
+            index = current;
+            position = next_position;
+            stream = resolve(&req.tracks[index], &req, &cache)?;
+        }
+        i = index;
+        offset = position;
+        source = decoder(&req, Some(stream), i, offset)?;
     } else {
-        decoder(&req, None, 0, 0)?
-    };
-    let mut sink = Process(
-        hidden("ffplay.exe")
-            .args([
-                "-nodisp",
-                "-autoexit",
-                "-loglevel",
-                "error",
-                "-probesize",
-                "32",
-                "-analyzeduration",
-                "0",
-                "-f",
-                "s16le",
-                "-ar",
-                "48000",
-                "-ch_layout",
-                "stereo",
-                "-i",
-                "pipe:0",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?,
-    );
-    let mut out = sink.0.stdin.take().unwrap();
+        i = 0;
+        offset = 0;
+        source = decoder(&req, None, 0, 0)?;
+    }
+    let mut out = sink()?;
     loop {
         let t = &req.tracks[i];
         let next = (i + 1) % req.tracks.len();
@@ -258,8 +502,9 @@ fn play(req: Arc<Request>, volume: &AtomicU8) -> io::Result<()> {
             }
             if online && pending.is_none() && t.duration_ms.saturating_sub(pos) <= 30_000 {
                 let req = req.clone();
+                let cache = cache.clone();
                 pending = Some(thread::spawn(move || {
-                    let stream = resolve(&req.tracks[next], &req)?;
+                    let stream = resolve(&req.tracks[next], &req, &cache)?;
                     decoder(&req, Some(stream), next, 0)
                 }));
             }
@@ -273,18 +518,14 @@ fn play(req: Arc<Request>, volume: &AtomicU8) -> io::Result<()> {
         }
         if !online {
             drop(out);
-            return if sink.0.wait()?.success() {
-                Ok(())
-            } else {
-                Err(io::Error::other("音频输出失败"))
-            };
+            return Ok(());
         }
         if sent / 192 + offset + 1000 < t.duration_ms {
             return Err(decode_error());
         }
         source = match pending {
             Some(p) => p.join().map_err(|_| decode_error())??,
-            None => decoder(&req, Some(resolve(&req.tracks[next], &req)?), next, 0)?,
+            None => decoder(&req, Some(resolve(&req.tracks[next], &req, &cache)?), next, 0)?,
         };
         i = next;
         offset = 0;
@@ -304,6 +545,12 @@ pub fn worker() -> i32 {
         {
             return Err(io::Error::other("节目表无效"));
         }
+        let cache = Arc::new(Cache::load(home_dir().join("stream-cache.json")));
+        if req.warm {
+            let (i, _) = locate(&req.tracks, req.epoch_ms, now_ms());
+            let _ = resolve(&req.tracks[i], &req, &cache);
+            return Ok(());
+        }
         let volume = Arc::new(AtomicU8::new(req.volume.min(100)));
         let v = volume.clone();
         thread::spawn(move || {
@@ -314,12 +561,12 @@ pub fn worker() -> i32 {
             }
         });
         let req = Arc::new(req);
-        if let Err(e) = play(req.clone(), &volume) {
+        if let Err(e) = play(req.clone(), &volume, cache.clone()) {
             if req.local.is_some() {
                 return Err(e);
             }
             notify("cue", "正在重新连接…");
-            play(req, &volume)?;
+            play(req, &volume, cache)?;
         }
         Ok(())
     })();
@@ -345,5 +592,11 @@ mod tests {
         assert_eq!(b, [0, 192, 255, 63, 0, 0]);
         gain(&mut b, 0);
         assert_eq!(b, [0; 6]);
+    }
+    #[test]
+    fn quality_selectors_cap_bitrate() {
+        assert_eq!(format_selector(0).1, None);
+        assert_eq!(format_selector(1).1, Some("abr:128"));
+        assert_eq!(format_selector(2).1, Some("+abr,+size"));
     }
 }

@@ -60,7 +60,7 @@ impl Network {
 }
 pub fn proxy_env(cmd: &mut Command, proxy: Option<&str>) {
     if let Some(value) = proxy {
-        for key in ["http_proxy", "HTTPS_PROXY", "ALL_PROXY"] {
+        for key in ["http_proxy", "https_proxy", "HTTPS_PROXY", "ALL_PROXY"] {
             cmd.env(key, value);
         }
         cmd.env(
@@ -110,6 +110,7 @@ pub struct Prefs {
     pub blur_mode: usize,
     pub keys: [String; 11],
     pub volume: u8,
+    pub quality: usize,
     pub gugu: bool,
     pub source: Source,
     pub mix: bool,
@@ -147,6 +148,7 @@ impl Default for Prefs {
             ]
             .map(String::from),
             volume: 60,
+            quality: 0,
             gugu: false,
             source: Source::YouTube,
             mix: false,
@@ -178,6 +180,7 @@ impl Prefs {
         p.scale = p.scale.clamp(65, 140);
         p.blur = p.blur.min(48);
         p.volume = p.volume.min(100);
+        p.quality = p.quality.min(2);
         p.blur_mode = p.blur_mode.min(2);
         p.proxy_mode = p.proxy_mode.min(2);
         if p.gugu {
@@ -210,6 +213,7 @@ impl Prefs {
                 .collect(),
             2 => vec![
                 ("音量", format!("{}%", self.volume)),
+                ("音质", ["最高", "标准", "省流"][self.quality].into()),
                 (
                     "解析后端",
                     if self.gugu { "GuguPlayer" } else { "yt-dlp" }.into(),

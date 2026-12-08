@@ -227,15 +227,24 @@ impl Overlay {
                     p.set_volume(self.prefs.volume);
                 }
             }
-            (2, 1..=3) => {
+            (2, 1) => {
+                setting!(
+                    quality,
+                    (self.prefs.quality as i32 + d).rem_euclid(3) as usize
+                );
+                if self.active.is_some() {
+                    self.stop_playback();
+                }
+            }
+            (2, 2..=4) => {
                 match r {
-                    1 => {
+                    2 => {
                         setting!(gugu, !self.prefs.gugu);
                         if self.prefs.gugu {
                             self.prefs.source = library::Source::Bilibili;
                         }
                     }
-                    2 => {
+                    3 => {
                         if self.prefs.gugu {
                             self.message = "GuguPlayer 支持 bilibili 来源".into();
                             return;
@@ -268,8 +277,8 @@ impl Overlay {
                     .position(|&i| self.library.stations[i].id == self.prefs.last)
                     .unwrap_or(0);
             }
-            (2, 4) => setting!(random, !self.prefs.random),
-            (2, 5) if !reset => {
+            (2, 5) => setting!(random, !self.prefs.random),
+            (2, 6) if !reset => {
                 let _ = player::hidden("notepad.exe")
                     .arg(library::home_dir().join(library::LIBRARY_FILE))
                     .spawn();
@@ -590,7 +599,8 @@ impl Overlay {
                 (0, 1) => "调整覆盖层下方桌面的模糊程度。",
                 (0, 2) => "选择桌面画面更新的时机。",
                 (1, _) => "选择后按下新的按键组合。",
-                (2, 5) => "修改索引后重新启动电台。相对路径以配置目录为起点。",
+                (2, 1) => "选择音源码率。GuguPlayer 固定取最佳音质。",
+                (2, 6) => "修改索引后重新启动电台。相对路径以配置目录为起点。",
                 (4, 1) => "填写 HTTPS 镜像前缀。",
                 (4, 3) => "支持 HTTP、HTTPS、SOCKS4 和 SOCKS5。",
                 (5, 3) => "GitHub 仓库格式为 owner/repository。",

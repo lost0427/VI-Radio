@@ -66,6 +66,9 @@ struct Overlay {
     last_capture: Instant,
     player: Option<player::Player>,
     active: Option<(usize, usize)>,
+    retune_pending: bool,
+    warm_pending: bool,
+    warmed: Option<String>,
     song: String,
     monitor: Option<system::Monitor>,
     hardware: Option<hardware::Monitor>,
@@ -207,6 +210,9 @@ impl Overlay {
             last_capture: Instant::now(),
             player: None,
             active: None,
+            retune_pending: false,
+            warm_pending: false,
+            warmed: None,
             song: String::new(),
             monitor,
             metrics: serde_json::Value::Null,
@@ -218,6 +224,7 @@ impl Overlay {
         if overlay.prefs.auto.iter().any(|b| *b) {
             overlay.check_updates(false);
         }
+        overlay.warm_selected();
         overlay
     }
 
@@ -320,6 +327,21 @@ impl Overlay {
         if let Some(result) = self.update_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.message = result;
             self.update_rx = None;
+            cx.notify();
+        }
+        if (self.retune_pending || self.warm_pending)
+            && self.moved.elapsed() >= Duration::from_millis(250)
+        {
+            let retune = self.retune_pending;
+            self.retune_pending = false;
+            self.warm_pending = false;
+            if retune {
+                if self.playing() {
+                    self.start_selected();
+                }
+            } else {
+                self.warm_selected();
+            }
             cx.notify();
         }
         if self.visible && self.live && self.last_capture.elapsed() > Duration::from_millis(95) {
@@ -450,29 +472,16 @@ impl Overlay {
         .detach();
     }
 
-    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn playing(&self) -> bool {
+        self.active.is_some()
+    }
+
+    fn start_selected(&mut self) {
+        if self.mode == 0 || self.count() == 0 {
+            return;
+        }
         let i = self.selected[self.mode];
-        self.message.clear();
-        if self.mode == 0 {
-            if i == 0 {
-                self.settings = Some(settings_view::Settings::default());
-            } else if let Some(on) = self.control_state(i) {
-                self.requested[i] = Some(!on);
-                cx.notify();
-                self.apply_control(i, window, cx);
-            }
-            return;
-        }
-        if self.count() == 0 {
-            return;
-        }
         if self.mode == 1 && self.library.stations[self.stations[i]].programs.is_empty() {
-            self.message = "暂无录音".into();
-            return;
-        }
-        let was_active = self.active == Some((self.mode, i));
-        self.stop_playback();
-        if was_active {
             return;
         }
         let request = if self.mode == 1 {
@@ -483,6 +492,7 @@ impl Overlay {
                 self.prefs.gugu,
                 self.prefs.network(),
                 self.prefs.volume,
+                self.prefs.quality,
             )
         } else {
             let t = &self.library.local[i];
@@ -507,10 +517,73 @@ impl Overlay {
         }
     }
 
+    // Resolve the selected station's current track in the background so the
+    // next press of the power key starts from the cache.
+    fn warm_selected(&mut self) {
+        if self.mode != 1 {
+            return;
+        }
+        let (key, request) = {
+            let Some(&station_index) = self.stations.get(self.selected[1]) else {
+                return;
+            };
+            let station = &self.library.stations[station_index];
+            let Some(tracks) = station.tracks(self.prefs.source, self.prefs.mix) else {
+                return;
+            };
+            if tracks.is_empty() {
+                return;
+            }
+            let (i, _) = library::locate(tracks, self.library.epoch_ms, library::now_ms());
+            let key = format!("{}:{}:{}", station.id, tracks[i].id, self.prefs.quality);
+            let request = player::warm(
+                tracks,
+                self.library.epoch_ms,
+                self.prefs.gugu,
+                self.prefs.network(),
+                self.prefs.quality,
+            );
+            (key, request)
+        };
+        if self.warmed.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.warmed = Some(key);
+        player::spawn_warm(&library::home_dir(), request);
+    }
+
+    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let i = self.selected[self.mode];
+        self.message.clear();
+        if self.mode == 0 {
+            if i == 0 {
+                self.settings = Some(settings_view::Settings::default());
+            } else if let Some(on) = self.control_state(i) {
+                self.requested[i] = Some(!on);
+                cx.notify();
+                self.apply_control(i, window, cx);
+            }
+            return;
+        }
+        if self.count() == 0 {
+            return;
+        }
+        if self.playing() {
+            self.stop_playback();
+            return;
+        }
+        if self.mode == 1 && self.library.stations[self.stations[i]].programs.is_empty() {
+            self.message = "暂无录音".into();
+            return;
+        }
+        self.start_selected();
+    }
+
     fn step(&mut self, delta: isize) {
         let n = self.count();
         if n > 0 {
             self.message.clear();
+            let before = self.selected[self.mode];
             self.selected[self.mode] =
                 (self.selected[self.mode] as isize + delta).rem_euclid(n as isize) as usize;
             self.direction = delta.signum() as f32;
@@ -518,12 +591,23 @@ impl Overlay {
                 desktop::click_sound();
             }
             self.moved = Instant::now();
+            if self.mode != 0 && self.selected[self.mode] != before {
+                if self.playing() {
+                    self.warm_pending = false;
+                    self.retune_pending = true;
+                } else {
+                    self.retune_pending = false;
+                    self.warm_pending = true;
+                }
+            }
         }
     }
 
     fn select_mode(&mut self, mode: usize) {
         self.mode = mode;
         self.message.clear();
+        self.retune_pending = false;
+        self.warm_pending = false;
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -987,8 +1071,9 @@ impl Render for Overlay {
                     cx.listener(move |v, _, w, cx| {
                         if offset != 0 {
                             v.step(offset);
+                        } else {
+                            v.activate(w, cx);
                         }
-                        v.activate(w, cx);
                         cx.notify();
                     }),
                 );
@@ -1029,29 +1114,45 @@ impl Render for Overlay {
                 .map(|t| t.title.as_str())
                 .unwrap_or("本地点播"),
         };
-        let detail = if !self.message.is_empty() {
-            self.message.as_str()
+        let detail: String = if !self.message.is_empty() {
+            self.message.clone()
         } else if self.active == Some((self.mode, selected)) {
-            &self.song
+            self.song.clone()
+        } else if let Some((playing_mode, playing_index)) = self.active {
+            let playing = match playing_mode {
+                1 => self
+                    .stations
+                    .get(playing_index)
+                    .map(|&i| self.library.stations[i].name.as_str())
+                    .unwrap_or(""),
+                2 => self
+                    .library
+                    .local
+                    .get(playing_index)
+                    .map(|t| t.title.as_str())
+                    .unwrap_or(""),
+                _ => "",
+            };
+            format!("当前播放：{playing}")
         } else if self.mode == 1 {
             match station {
-                Some(s) if s.programs.is_empty() => "暂无录音",
-                Some(_) => "已关闭",
-                None if self.prefs.mix => "暂无整轨节目",
-                None => "此来源暂无节目",
+                Some(s) if s.programs.is_empty() => "暂无录音".into(),
+                Some(_) => "已关闭".into(),
+                None if self.prefs.mix => "暂无整轨节目".into(),
+                None => "此来源暂无节目".into(),
             }
         } else if self.mode == 2 {
             self.library
                 .local
                 .get(selected)
-                .map(|t| t.artist.as_str())
-                .unwrap_or("请在 radio-library.json 的 local 中添加曲目")
+                .map(|t| t.artist.clone())
+                .unwrap_or_else(|| "请在 radio-library.json 的 local 中添加曲目".into())
         } else {
             match self.control_state(selected) {
-                Some(true) => "已开启",
-                Some(false) => "已关闭",
-                None if selected > 0 && self.metrics.get("wifi").is_some() => "不可用",
-                None => "",
+                Some(true) => "已开启".into(),
+                Some(false) => "已关闭".into(),
+                None if selected > 0 && self.metrics.get("wifi").is_some() => "不可用".into(),
+                None => String::new(),
             }
         };
         let can_activate = n > 0
@@ -1079,9 +1180,13 @@ impl Render for Overlay {
                         )
                         .child(keycap(&self.prefs.keys[5], true, s))
                         .child(caption(
-                            if self.active == Some((self.mode, selected))
-                                || (self.mode == 0 && self.control_state(selected) == Some(true))
-                            {
+                            if self.mode == 0 {
+                                if self.control_state(selected) == Some(true) {
+                                    "关闭"
+                                } else {
+                                    "打开"
+                                }
+                            } else if self.playing() {
                                 "关闭"
                             } else {
                                 "打开"

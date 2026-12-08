@@ -13,10 +13,16 @@ $archive = Join-Path $stage.FullName 'VI-Radio-Windows-x64.zip'
 try {
     $bundle = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'VI-Radio')
     Copy-Item -LiteralPath $appFile.FullName -Destination (Join-Path $bundle.FullName 'vi-radio.exe')
+    $helper = Join-Path $appFile.DirectoryName 'vi-radio-audio.exe'
+    if (Test-Path -LiteralPath $helper) {
+        Copy-Item -LiteralPath $helper -Destination $bundle.FullName
+    } else {
+        Write-Warning "vi-radio-audio.exe is missing; the app will fall back to the main executable"
+    }
     foreach ($source in @($bin, $appFile.DirectoryName) | Select-Object -Unique) {
         Get-ChildItem -LiteralPath $source -Filter '*.dll' -File | Copy-Item -Destination $bundle.FullName
     }
-    Copy-Item -LiteralPath $Ffmpeg,(Join-Path $bin 'ffplay.exe') -Destination $bundle.FullName
+    Copy-Item -LiteralPath $Ffmpeg -Destination $bundle.FullName
     foreach ($name in 'LICENSE','README.txt') {
         $file = Join-Path (Split-Path $bin) $name
         if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination (Join-Path $bundle.FullName "FFmpeg-$name") }

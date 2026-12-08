@@ -23,7 +23,7 @@ fn worker_decodes_local_wav_to_completion() {
     wav.extend(samples);
     fs::write(&path, wav).unwrap();
     let mut proc = Command::new(env!("CARGO_BIN_EXE_vi-radio-audio"))
-        .env("SDL_AUDIODRIVER", "dummy")
+        .env("VI_RADIO_NULL_AUDIO", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
