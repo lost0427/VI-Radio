@@ -90,7 +90,7 @@ pub const KEYS: [&str; 11] = [
 pub const FIELDS: [&str; 11] = [
     "电脑品牌",
     "用户名",
-    "品牌标志",
+    "显示品牌标志",
     "电源状态",
     "CPU 占用",
     "内存占用",
@@ -118,6 +118,7 @@ pub struct Prefs {
     pub last: String,
     pub status: bool,
     pub fields: [bool; 11],
+    pub logo: String,
     pub mirror_on: bool,
     pub mirror: String,
     pub proxy_mode: usize,
@@ -156,6 +157,7 @@ impl Default for Prefs {
             last: "flash-fm".into(),
             status: true,
             fields: [true; 11],
+            logo: String::new(),
             mirror_on: false,
             mirror: String::new(),
             proxy_mode: 1,
@@ -247,9 +249,22 @@ impl Prefs {
                 ),
                 ("本地点播索引", "打开 radio-library.json".into()),
             ],
-            3 => std::iter::once(("显示状态卡", switch(self.status)))
-                .chain(FIELDS.into_iter().zip(self.fields.map(switch)))
-                .collect(),
+            3 => {
+                let logo = if self.logo.is_empty() {
+                    "自动".to_string()
+                } else {
+                    self.logo.clone()
+                };
+                let mut rows: Vec<(&'static str, String)> =
+                    vec![("显示状态卡", switch(self.status))];
+                for (i, label) in FIELDS.into_iter().enumerate() {
+                    rows.push((label, switch(self.fields[i])));
+                    if i == 2 {
+                        rows.push(("品牌标志", logo.clone()));
+                    }
+                }
+                rows
+            }
             4 => vec![
                 ("使用 GitHub 镜像", switch(self.mirror_on)),
                 ("镜像前缀", self.mirror.clone()),

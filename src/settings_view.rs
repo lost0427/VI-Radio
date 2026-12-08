@@ -289,12 +289,41 @@ impl Overlay {
                     self.hardware = self.prefs.status.then(crate::hardware::Monitor::start);
                 }
             }
-            (3, _) => {
+            (3, 1..=3) => {
                 self.prefs.fields[r - 1] = if reset {
                     true
                 } else {
                     !self.prefs.fields[r - 1]
-                }
+                };
+            }
+            (3, 4) => {
+                let count = crate::BRANDS.len() + 1;
+                let current = if self.prefs.logo.is_empty() {
+                    0
+                } else {
+                    crate::BRANDS
+                        .iter()
+                        .position(|b| b.id == self.prefs.logo)
+                        .map_or(0, |i| i + 1)
+                };
+                let next = if reset {
+                    0
+                } else {
+                    (current as i32 + d).rem_euclid(count as i32) as usize
+                };
+                self.prefs.logo = if next == 0 {
+                    String::new()
+                } else {
+                    crate::BRANDS[next - 1].id.to_string()
+                };
+                self.refresh_logo();
+            }
+            (3, 5..=12) => {
+                self.prefs.fields[r - 2] = if reset {
+                    true
+                } else {
+                    !self.prefs.fields[r - 2]
+                };
             }
             (4, 0) => setting!(mirror_on, !self.prefs.mirror_on),
             (4, 2) => setting!(
@@ -600,6 +629,7 @@ impl Overlay {
                 (0, 2) => "选择桌面画面更新的时机。",
                 (1, _) => "选择后按下新的按键组合。",
                 (2, 1) => "选择音源码率。GuguPlayer 固定取最佳音质。",
+                (3, 4) => "选择状态卡显示的电脑品牌标志。",
                 (2, 6) => "修改索引后重新启动电台。相对路径以配置目录为起点。",
                 (4, 1) => "填写 HTTPS 镜像前缀。",
                 (4, 3) => "支持 HTTP、HTTPS、SOCKS4 和 SOCKS5。",

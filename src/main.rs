@@ -87,47 +87,129 @@ fn artwork(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(im)])))
 }
 
-// Match the lowercase SystemManufacturer against each brand's aliases.
-const BRANDS: &[(&[&str], &[u8])] = &[
-    (&["asus"], include_bytes!("../assets/brands/asus.png")),
-    (&["acer"], include_bytes!("../assets/brands/acer.png")),
-    (&["lenovo"], include_bytes!("../assets/brands/lenovo.png")),
-    (&["alienware"], include_bytes!("../assets/brands/alienware.png")),
-    (&["dell"], include_bytes!("../assets/brands/dell.png")),
-    (&["hp", "hewlett"], include_bytes!("../assets/brands/hp.png")),
-    (
-        &["microsoft"],
-        include_bytes!("../assets/brands/microsoft.png"),
-    ),
-    (&["apple"], include_bytes!("../assets/brands/apple.png")),
-    (&["micro-star", "msi"], include_bytes!("../assets/brands/msi.png")),
-    (&["samsung"], include_bytes!("../assets/brands/samsung.png")),
-    (
-        &["lg electronics"],
-        include_bytes!("../assets/brands/lg.png"),
-    ),
-    (&["razer"], include_bytes!("../assets/brands/razer.png")),
-    (&["sony"], include_bytes!("../assets/brands/sony.png")),
-    (&["toshiba"], include_bytes!("../assets/brands/toshiba.png")),
-    (&["fujitsu"], include_bytes!("../assets/brands/fujitsu.png")),
-    (
-        &["panasonic"],
-        include_bytes!("../assets/brands/panasonic.png"),
-    ),
-    (&["google"], include_bytes!("../assets/brands/google.png")),
-    (
-        &["framework"],
-        include_bytes!("../assets/brands/framework.png"),
-    ),
-    (&["system76"], include_bytes!("../assets/brands/system76.png")),
-    (&["valve"], include_bytes!("../assets/brands/valve.png")),
+// Match the lowercase SystemManufacturer against each brand's aliases. When a
+// logo is picked in settings, `Brand::id` is stored and selected directly.
+pub(crate) struct Brand {
+    pub(crate) id: &'static str,
+    pub(crate) fits: &'static [&'static str],
+    pub(crate) bytes: &'static [u8],
+}
+
+pub(crate) const BRANDS: &[Brand] = &[
+    Brand {
+        id: "asus",
+        fits: &["asus"],
+        bytes: include_bytes!("../assets/brands/asus.png"),
+    },
+    Brand {
+        id: "acer",
+        fits: &["acer"],
+        bytes: include_bytes!("../assets/brands/acer.png"),
+    },
+    Brand {
+        id: "lenovo",
+        fits: &["lenovo"],
+        bytes: include_bytes!("../assets/brands/lenovo.png"),
+    },
+    Brand {
+        id: "alienware",
+        fits: &["alienware"],
+        bytes: include_bytes!("../assets/brands/alienware.png"),
+    },
+    Brand {
+        id: "dell",
+        fits: &["dell"],
+        bytes: include_bytes!("../assets/brands/dell.png"),
+    },
+    Brand {
+        id: "hp",
+        fits: &["hp", "hewlett"],
+        bytes: include_bytes!("../assets/brands/hp.png"),
+    },
+    Brand {
+        id: "microsoft",
+        fits: &["microsoft"],
+        bytes: include_bytes!("../assets/brands/microsoft.png"),
+    },
+    Brand {
+        id: "apple",
+        fits: &["apple"],
+        bytes: include_bytes!("../assets/brands/apple.png"),
+    },
+    Brand {
+        id: "msi",
+        fits: &["micro-star", "msi"],
+        bytes: include_bytes!("../assets/brands/msi.png"),
+    },
+    Brand {
+        id: "samsung",
+        fits: &["samsung"],
+        bytes: include_bytes!("../assets/brands/samsung.png"),
+    },
+    Brand {
+        id: "lg",
+        fits: &["lg electronics"],
+        bytes: include_bytes!("../assets/brands/lg.png"),
+    },
+    Brand {
+        id: "razer",
+        fits: &["razer"],
+        bytes: include_bytes!("../assets/brands/razer.png"),
+    },
+    Brand {
+        id: "sony",
+        fits: &["sony"],
+        bytes: include_bytes!("../assets/brands/sony.png"),
+    },
+    Brand {
+        id: "toshiba",
+        fits: &["toshiba"],
+        bytes: include_bytes!("../assets/brands/toshiba.png"),
+    },
+    Brand {
+        id: "fujitsu",
+        fits: &["fujitsu"],
+        bytes: include_bytes!("../assets/brands/fujitsu.png"),
+    },
+    Brand {
+        id: "panasonic",
+        fits: &["panasonic"],
+        bytes: include_bytes!("../assets/brands/panasonic.png"),
+    },
+    Brand {
+        id: "google",
+        fits: &["google"],
+        bytes: include_bytes!("../assets/brands/google.png"),
+    },
+    Brand {
+        id: "framework",
+        fits: &["framework"],
+        bytes: include_bytes!("../assets/brands/framework.png"),
+    },
+    Brand {
+        id: "system76",
+        fits: &["system76"],
+        bytes: include_bytes!("../assets/brands/system76.png"),
+    },
+    Brand {
+        id: "valve",
+        fits: &["valve"],
+        bytes: include_bytes!("../assets/brands/valve.png"),
+    },
 ];
 
 fn brand_logo(brand: &str) -> Option<Arc<RenderImage>> {
     BRANDS
         .iter()
-        .find(|(fits, _)| fits.iter().any(|name| brand.contains(name)))
-        .and_then(|(_, bytes)| artwork(bytes))
+        .find(|b| b.fits.iter().any(|name| brand.contains(name)))
+        .and_then(|b| artwork(b.bytes))
+}
+
+fn logo_by_id(id: &str) -> Option<Arc<RenderImage>> {
+    BRANDS
+        .iter()
+        .find(|b| b.id == id)
+        .and_then(|b| artwork(b.bytes))
 }
 
 impl Overlay {
@@ -268,6 +350,7 @@ impl Overlay {
             overlay.check_updates(false);
         }
         overlay.warm_selected();
+        overlay.refresh_logo();
         overlay
     }
 
@@ -408,7 +491,9 @@ impl Overlay {
         {
             if data.get("brand").is_some() && self.metrics["brand"] != data["brand"] {
                 let brand = data["brand"].as_str().unwrap_or("").to_lowercase();
-                self.logo = brand_logo(&brand);
+                if self.prefs.logo.is_empty() {
+                    self.logo = brand_logo(&brand);
+                }
             }
             if let serde_json::Value::Object(fields) = data {
                 for (key, value) in fields {
@@ -502,6 +587,20 @@ impl Overlay {
 
     fn playing(&self) -> bool {
         self.active.is_some()
+    }
+
+    // Rebuild the status-card logo from the manual choice or the detected brand.
+    pub(crate) fn refresh_logo(&mut self) {
+        self.logo = if self.prefs.logo.is_empty() {
+            let brand = self.metrics["brand"].as_str().unwrap_or("").to_lowercase();
+            if brand.is_empty() {
+                None
+            } else {
+                brand_logo(&brand)
+            }
+        } else {
+            logo_by_id(&self.prefs.logo)
+        };
     }
 
     fn start_selected(&mut self) {
