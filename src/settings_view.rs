@@ -98,10 +98,12 @@ impl Overlay {
             return;
         }
         let n = self.prefs.rows(g).len();
-        // Value rows adjust with left/right; text fields and one-shot actions
-        // use left/right to page between groups instead.
-        let adjustable =
-            !matches!((g, r), (1, _) | (2, 6) | (4, 1 | 3..=5) | (5, 3 | 4));
+        // Only sliders and multi-option rows adjust with left/right. Switches,
+        // text fields and one-shot actions page between groups instead.
+        let adjustable = matches!(
+            (g, r),
+            (0, 0) | (0, 1) | (0, 2) | (2, 0..=5) | (3, 4) | (4, 2)
+        );
         match action {
             Some(1) => st.row = (r + n - 1) % n,
             Some(2) => st.row = (r + 1) % n,
