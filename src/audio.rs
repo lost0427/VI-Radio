@@ -63,7 +63,9 @@ impl Drop for Process {
 
 // Resolved media URLs stay valid for hours, so reuse them across track
 // changes and worker restarts instead of running the extractor again.
-const CACHE_TTL_MS: i64 = 45 * 60 * 1000;
+const CACHE_TTL_MS: i64 = 6 * 60 * 60 * 1000;
+const CACHE_MAX_ENTRIES: usize = 512;
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct CachedStream {
@@ -101,6 +103,19 @@ impl Cache {
             http_headers: entry.http_headers.clone(),
         })
     }
+    fn save(&self, map: &BTreeMap<String, CachedStream>) {
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec(map) {
+            let temp = self
+                .path
+                .with_extension(format!("{}.tmp", std::process::id()));
+            if std::fs::write(&temp, bytes).is_ok() {
+                let _ = std::fs::rename(&temp, &self.path);
+            }
+        }
+    }
     fn put(&self, key: String, stream: &Stream) {
         let Ok(mut map) = self.map.lock() else {
             return;
@@ -123,16 +138,24 @@ impl Cache {
             }
         }
         map.retain(|_, entry| now - entry.at <= CACHE_TTL_MS);
-        if let Some(parent) = self.path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        while map.len() > CACHE_MAX_ENTRIES {
+            let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.at)
+                .map(|(key, _)| key.to_string())
+            else {
+                break;
+            };
+            map.remove(&oldest);
         }
-        if let Ok(bytes) = serde_json::to_vec(&*map) {
-            let temp = self
-                .path
-                .with_extension(format!("{}.tmp", std::process::id()));
-            if std::fs::write(&temp, bytes).is_ok() {
-                let _ = std::fs::rename(&temp, &self.path);
-            }
+        self.save(&map);
+    }
+    fn remove(&self, key: &str) {
+        let Ok(mut map) = self.map.lock() else {
+            return;
+        };
+        if map.remove(key).is_some() {
+            self.save(&map);
         }
     }
 }
@@ -155,13 +178,17 @@ fn bundled(name: &str) -> PathBuf {
     }
 }
 
-fn resolve(t: &Track, req: &Request, cache: &Cache) -> io::Result<Stream> {
+fn cache_key(t: &Track, req: &Request) -> String {
     let suffix = if req.gugu {
         "g".to_string()
     } else {
         req.quality.min(2).to_string()
     };
-    let key = format!("{}|{suffix}", t.id);
+    format!("{}|{suffix}", t.id)
+}
+
+fn resolve(t: &Track, req: &Request, cache: &Cache) -> io::Result<Stream> {
+    let key = cache_key(t, req);
     if let Some(stream) = cache.get(&key) {
         return Ok(stream);
     }
@@ -217,11 +244,35 @@ fn resolve(t: &Track, req: &Request, cache: &Cache) -> io::Result<Stream> {
             &serde_json::json!({"id":t.id,"proxy":proxy}),
         )?;
     }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + RESOLVE_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let output = reader.join().unwrap_or_default();
+    let Some(status) = status else {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "音源解析超时，请检查网络或代理",
+        ));
+    };
+    if !status.success() {
         return Err(io::Error::other("音源解析失败，请检查来源、网络和解析器"));
     }
-    let stream: Stream = serde_json::from_slice(&output.stdout)?;
+    let stream: Stream = serde_json::from_slice(&output)?;
     if !stream.url.starts_with("https://") {
         return Err(io::Error::other("音源未返回 HTTPS 地址"));
     }
@@ -472,7 +523,10 @@ fn play(req: Arc<Request>, volume: &AtomicU8, cache: Arc<Cache>) -> io::Result<(
         }
         i = index;
         offset = position;
-        source = decoder(&req, Some(stream), i, offset)?;
+        source = decoder(&req, Some(stream), i, offset).map_err(|e| {
+            cache.remove(&cache_key(&req.tracks[i], &req));
+            e
+        })?;
     } else {
         i = 0;
         offset = 0;
@@ -490,11 +544,15 @@ fn play(req: Arc<Request>, volume: &AtomicU8, cache: Arc<Cache>) -> io::Result<(
         let mut last = Instant::now();
         let mut input = source.process.0.stdout.take().unwrap();
         loop {
-            let n = input.read(&mut buf[tail..])?;
+            let n = input.read(&mut buf[tail..]).map_err(|e| {
+                cache.remove(&cache_key(t, &req));
+                e
+            })?;
             if n == 0 {
                 break;
             }
             if online && last.elapsed().as_secs() > 7 {
+                cache.remove(&cache_key(t, &req));
                 return Err(io::Error::other("广播已重新定位"));
             }
             last = Instant::now();
@@ -521,6 +579,7 @@ fn play(req: Arc<Request>, volume: &AtomicU8, cache: Arc<Cache>) -> io::Result<(
             buf.copy_within(whole..used, 0);
         }
         if !source.process.0.wait()?.success() || sent == 0 {
+            cache.remove(&cache_key(t, &req));
             return Err(decode_error());
         }
         if !online {
@@ -528,11 +587,25 @@ fn play(req: Arc<Request>, volume: &AtomicU8, cache: Arc<Cache>) -> io::Result<(
             return Ok(());
         }
         if sent / 192 + offset + 1000 < t.duration_ms {
+            cache.remove(&cache_key(t, &req));
             return Err(decode_error());
         }
         source = match pending {
-            Some(p) => p.join().map_err(|_| decode_error())??,
-            None => decoder(&req, Some(resolve(&req.tracks[next], &req, &cache)?), next, 0)?,
+            Some(p) => {
+                let result = p.join().map_err(|_| decode_error())?;
+                match result {
+                    Ok(decoder) => decoder,
+                    Err(e) => {
+                        cache.remove(&cache_key(&req.tracks[next], &req));
+                        return Err(e);
+                    }
+                }
+            }
+            None => decoder(&req, Some(resolve(&req.tracks[next], &req, &cache)?), next, 0)
+                .map_err(|e| {
+                    cache.remove(&cache_key(&req.tracks[next], &req));
+                    e
+                })?,
         };
         i = next;
         offset = 0;
@@ -569,7 +642,7 @@ pub fn worker() -> i32 {
         });
         let req = Arc::new(req);
         if let Err(e) = play(req.clone(), &volume, cache.clone()) {
-            if req.local.is_some() {
+            if req.local.is_some() || e.kind() == io::ErrorKind::TimedOut {
                 return Err(e);
             }
             notify("cue", "正在重新连接…");
