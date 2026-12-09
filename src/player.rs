@@ -4,7 +4,7 @@ use serde_json::json;
 use std::{
     io::{self, BufRead, BufReader, Write},
     os::windows::{io::AsRawHandle, process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     ptr,
     sync::mpsc::{self, Receiver},
@@ -21,18 +21,20 @@ pub fn hidden(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
-// Prefer the small audio helper next to the main executable; fall back to
-// re-running this executable in worker mode when it is not packaged.
+pub fn install_bin() -> PathBuf {
+    crate::library::install_root().join("bin")
+}
+
+// Prefer the small audio helper in bin/; fall back to re-running this
+// executable in worker mode for development builds without a packaged helper.
 pub fn worker_command() -> io::Result<Command> {
-    let current = std::env::current_exe()?;
-    let helper = current.with_file_name("vi-radio-audio.exe");
+    let helper = install_bin().join("vi-radio-audio.exe");
     if helper.is_file() {
-        Ok(hidden(helper))
-    } else {
-        let mut command = hidden(current);
-        command.arg("--audio-worker");
-        Ok(command)
+        return Ok(hidden(helper));
     }
+    let mut command = hidden(std::env::current_exe()?);
+    command.arg("--audio-worker");
+    Ok(command)
 }
 
 #[derive(Deserialize)]

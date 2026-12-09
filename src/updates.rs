@@ -132,7 +132,7 @@ fn update(p: &Prefs, i: usize, manual: bool, network: &Network) -> io::Result<St
     let path = if i == 0 {
         exe.with_extension("exe.next")
     } else {
-        tools.join(name)
+        crate::player::install_bin().join(name)
     };
     let ready = fs::read(&path).is_ok_and(|b| format!("{:x}", Sha256::digest(b)) == hash);
     if !ready {
@@ -153,8 +153,8 @@ fn update(p: &Prefs, i: usize, manual: bool, network: &Network) -> io::Result<St
                 .and_then(|s| s.strip_prefix("sha256:"))
                 .zip(asset["browser_download_url"].as_str())
             {
-                let staged = exe
-                    .with_file_name("vi-radio-audio.exe")
+                let staged = crate::player::install_bin()
+                    .join("vi-radio-audio.exe")
                     .with_extension("exe.next");
                 let ready = fs::read(&staged)
                     .is_ok_and(|b| format!("{:x}", Sha256::digest(b)) == digest);
@@ -209,7 +209,7 @@ pub fn apply_update(pid: u32, digest: &str, helper_digest: Option<&str>) -> io::
         return Err(fail("更新文件摘要不匹配"));
     }
     let helper_update = helper_digest.filter(|d| !d.is_empty()).and_then(|digest| {
-        let helper_exe = helper.with_file_name("vi-radio-audio.exe");
+        let helper_exe = crate::player::install_bin().join("vi-radio-audio.exe");
         let helper_staged = helper_exe.with_extension("exe.next");
         let bytes = fs::read(&helper_staged).ok()?;
         (format!("{:x}", Sha256::digest(&bytes)) == digest)

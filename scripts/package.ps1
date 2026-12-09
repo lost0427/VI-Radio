@@ -12,31 +12,31 @@ $stage = New-Item -ItemType Directory -Path (Join-Path $targetDir ("package-" + 
 $archive = Join-Path $stage.FullName 'VI-Radio-Windows-x64.zip'
 try {
     $bundle = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'VI-Radio')
+    $binDir = New-Item -ItemType Directory -Path (Join-Path $bundle.FullName 'bin')
     Copy-Item -LiteralPath $appFile.FullName -Destination (Join-Path $bundle.FullName 'vi-radio.exe')
     $helper = Join-Path $appFile.DirectoryName 'vi-radio-audio.exe'
     if (Test-Path -LiteralPath $helper) {
-        Copy-Item -LiteralPath $helper -Destination $bundle.FullName
+        Copy-Item -LiteralPath $helper -Destination $binDir.FullName
     } else {
         Write-Warning "vi-radio-audio.exe is missing; the app will fall back to the main executable"
     }
-    foreach ($source in @($bin, $appFile.DirectoryName) | Select-Object -Unique) {
-        Get-ChildItem -LiteralPath $source -Filter '*.dll' -File | Copy-Item -Destination $bundle.FullName
-    }
-    Copy-Item -LiteralPath $Ffmpeg -Destination $bundle.FullName
+    Get-ChildItem -LiteralPath $bin -Filter '*.dll' -File | Copy-Item -Destination $binDir.FullName
+    Get-ChildItem -LiteralPath $appFile.DirectoryName -Filter '*.dll' -File | Copy-Item -Destination $bundle.FullName
+    Copy-Item -LiteralPath $Ffmpeg -Destination $binDir.FullName
     foreach ($name in 'LICENSE','README.txt') {
         $file = Join-Path (Split-Path $bin) $name
-        if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination (Join-Path $bundle.FullName "FFmpeg-$name") }
+        if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination (Join-Path $binDir.FullName "FFmpeg-$name") }
     }
     foreach ($name in 'MinGW-LICENSE.txt') {
         $license = Join-Path (Split-Path $bin) $name
-        if (Test-Path -LiteralPath $license) { Copy-Item -LiteralPath $license -Destination $bundle.FullName }
+        if (Test-Path -LiteralPath $license) { Copy-Item -LiteralPath $license -Destination $binDir.FullName }
     }
     $headers = @{}
     if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
     $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest' -Headers $headers
     $asset = $release.assets | Where-Object name -eq 'yt-dlp.exe'
     if ($asset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing yt-dlp release digest' }
-    $resolver = Join-Path $bundle.FullName 'yt-dlp.exe'
+    $resolver = Join-Path $binDir.FullName 'yt-dlp.exe'
     $cache = Join-Path $targetDir 'package-tools/yt-dlp.exe'
     if ((Test-Path -LiteralPath $cache) -and (Get-FileHash $cache).Hash -eq $asset.digest.Substring(7)) {
         Copy-Item -LiteralPath $cache -Destination $resolver

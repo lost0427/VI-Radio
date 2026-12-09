@@ -123,6 +123,9 @@ impl Cache {
             }
         }
         map.retain(|_, entry| now - entry.at <= CACHE_TTL_MS);
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         if let Ok(bytes) = serde_json::to_vec(&*map) {
             let temp = self
                 .path
@@ -140,6 +143,15 @@ fn format_selector(quality: usize) -> (&'static str, Option<&'static str>) {
         2 => (pair, Some("+abr,+size")),
         1 => (pair, Some("abr:128")),
         _ => (pair, None),
+    }
+}
+
+fn bundled(name: &str) -> PathBuf {
+    let path = crate::player::install_bin().join(name);
+    if path.is_file() {
+        path
+    } else {
+        PathBuf::from(name)
     }
 }
 
@@ -174,12 +186,7 @@ fn resolve(t: &Track, req: &Request, cache: &Cache) -> io::Result<Stream> {
             .args(["-c", include_str!("../engine/gugu.py")]);
         cmd
     } else {
-        let exe = home.join("yt-dlp.exe");
-        let mut cmd = hidden(if exe.is_file() {
-            exe
-        } else {
-            "yt-dlp.exe".into()
-        });
+        let mut cmd = hidden(bundled("yt-dlp.exe"));
         let (selector, sort) = format_selector(req.quality.min(2));
         cmd.args([
             "--ignore-config",
@@ -226,7 +233,7 @@ struct Decoder {
     process: Process,
 }
 fn decoder(req: &Request, stream: Option<Stream>, i: usize, offset: u64) -> io::Result<Decoder> {
-    let mut cmd = hidden("ffmpeg.exe");
+    let mut cmd = hidden(bundled("ffmpeg.exe"));
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
     if let Some(stream) = stream {
         let proxy = req.network.proxy(&stream.url)?;

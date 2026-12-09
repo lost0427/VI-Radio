@@ -7,12 +7,24 @@ use std::{
 
 pub const LIBRARY_FILE: &str = "radio-library.json";
 
+// The folder that holds vi-radio.exe, even when the caller lives in bin/.
+pub fn install_root() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let dir = exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    if dir.file_name().and_then(|name| name.to_str()) == Some("bin") {
+        dir.parent().map(Path::to_path_buf).unwrap_or(dir)
+    } else {
+        dir
+    }
+}
+
 pub fn home_dir() -> PathBuf {
     std::env::var_os("VI_RADIO_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("APPDATA").expect("Windows AppData")).join("VI-Radio")
-        })
+        .unwrap_or_else(|| install_root().join("data"))
 }
 
 pub fn now_ms() -> i64 {
@@ -184,6 +196,9 @@ impl Library {
 }
 
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temp, serde_json::to_vec_pretty(value)?)?;
     fs::rename(temp, path)
