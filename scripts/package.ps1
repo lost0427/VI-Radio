@@ -27,7 +27,7 @@ try {
         $file = Join-Path (Split-Path $bin) $name
         if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination (Join-Path $bundle.FullName "FFmpeg-$name") }
     }
-    foreach ($name in 'SDL-LICENSE.txt','MinGW-LICENSE.txt') {
+    foreach ($name in 'MinGW-LICENSE.txt') {
         $license = Join-Path (Split-Path $bin) $name
         if (Test-Path -LiteralPath $license) { Copy-Item -LiteralPath $license -Destination $bundle.FullName }
     }

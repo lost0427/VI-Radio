@@ -17,7 +17,7 @@ cargo run --locked --release --bin vi-radio
 
 The second build produces the small `vi-radio-audio.exe` helper next to `vi-radio.exe`; the app uses it so playback never reloads the full UI binary.
 
-Build the compact FFmpeg tools with `bash scripts/build-audio-tools.sh` on Linux or WSL (MinGW, make and nasm). Run `./scripts/package.ps1` after a release build to create `target/VI-Radio-Windows-x64.zip`. To package an already compiled Windows binary, pass its path with `-App`. To bundle another FFmpeg distribution, pass its executable with `-Ffmpeg`.
+Build the compact FFmpeg tools with `bash scripts/build-audio-tools.sh` on Linux (MinGW, make and nasm). Run `./scripts/package.ps1` after a release build to create `target/VI-Radio-Windows-x64.zip`. To package an already compiled Windows binary, pass its path with `-App`. To bundle another FFmpeg distribution, pass its executable with `-Ffmpeg`.
 
 Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which builds the app and audio tools on GitHub, publishes the ZIP, and attaches `vi-radio.exe` and `vi-radio-audio.exe` for the updater. The tag must match the `Cargo.toml` version.
 
