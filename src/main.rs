@@ -9,6 +9,7 @@ mod tray;
 use gpui_kit::{prelude::*, *};
 use library::Library;
 use std::{
+    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -65,10 +66,12 @@ struct Overlay {
     live: bool,
     last_capture: Instant,
     player: Option<player::Player>,
+    pending: Option<Pending>,
     active: Option<(usize, usize)>,
     retune_pending: bool,
     warm_pending: bool,
-    warmed: Option<String>,
+    warmed: HashSet<String>,
+    neighbor_warmed: bool,
     song: String,
     monitor: Option<system::Monitor>,
     hardware: Option<hardware::Monitor>,
@@ -77,6 +80,14 @@ struct Overlay {
     requested: [Option<bool>; 8],
     logo: Option<Arc<RenderImage>>,
     update_rx: Option<std::sync::mpsc::Receiver<String>>,
+}
+
+// A station started while another one is still playing; it takes over on its
+// first audio cue so the switch has no silence.
+struct Pending {
+    player: player::Player,
+    mode: usize,
+    index: usize,
 }
 
 fn artwork(bytes: &[u8]) -> Option<Arc<RenderImage>> {
@@ -334,10 +345,12 @@ impl Overlay {
             opened: Instant::now(),
             last_capture: Instant::now(),
             player: None,
+            pending: None,
             active: None,
             retune_pending: false,
             warm_pending: false,
-            warmed: None,
+            warmed: HashSet::new(),
+            neighbor_warmed: false,
             song: String::new(),
             monitor,
             metrics: serde_json::Value::Null,
@@ -391,6 +404,7 @@ impl Overlay {
     fn stop_playback(&mut self) {
         self.active = None;
         self.player = None;
+        self.pending = None;
         self.song.clear();
         desktop::PLAYING.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -455,6 +469,52 @@ impl Overlay {
             self.update_rx = None;
             cx.notify();
         }
+        // Swap to the pending station as soon as its first audio arrives.
+        let mut pending_ready = None;
+        let mut pending_fail = None;
+        if let Some(pending) = &self.pending {
+            loop {
+                match pending.player.events.try_recv() {
+                    Ok(e) => match e.event.as_str() {
+                        "cue" => {
+                            pending_ready = Some(e.text);
+                            break;
+                        }
+                        "error" => {
+                            pending_fail = Some(e.text);
+                            break;
+                        }
+                        "ended" => {
+                            pending_fail = Some("切换失败".into());
+                            break;
+                        }
+                        _ => {}
+                    },
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        pending_fail = Some("切换失败".into());
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        if let Some(song) = pending_ready {
+            if let Some(pending) = self.pending.take() {
+                self.player = Some(pending.player);
+                self.active = Some((pending.mode, pending.index));
+                self.song = song;
+                self.message.clear();
+                if let Some(p) = self.player.as_mut() {
+                    p.set_volume(self.prefs.volume);
+                }
+                desktop::PLAYING.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            cx.notify();
+        } else if let Some(text) = pending_fail {
+            self.pending = None;
+            self.message = format!("切换失败：{text}");
+            cx.notify();
+        }
         if (self.retune_pending || self.warm_pending)
             && self.moved.elapsed() >= Duration::from_millis(250)
         {
@@ -469,6 +529,14 @@ impl Overlay {
                 self.warm_selected();
             }
             cx.notify();
+        }
+        if !self.playing()
+            && self.mode == 1
+            && !self.neighbor_warmed
+            && self.moved.elapsed() >= Duration::from_secs(1)
+        {
+            self.neighbor_warmed = true;
+            self.warm_neighbors();
         }
         if self.visible && self.live && self.last_capture.elapsed() > Duration::from_millis(95) {
             if let Some(next) = desktop::backdrop(self.area, self.prefs.blur as f32) {
@@ -529,7 +597,14 @@ impl Overlay {
             }
         }
         if finished {
-            self.stop_playback();
+            if self.pending.is_some() {
+                // The old station stopped while the replacement is still
+                // resolving; keep the pending one and stop reading the old.
+                self.player = None;
+                self.song.clear();
+            } else {
+                self.stop_playback();
+            }
             cx.notify();
         }
     }
@@ -586,7 +661,7 @@ impl Overlay {
     }
 
     fn playing(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.pending.is_some()
     }
 
     // Rebuild the status-card logo from the manual choice or the detected brand.
@@ -611,6 +686,8 @@ impl Overlay {
         if self.mode == 1 && self.library.stations[self.stations[i]].programs.is_empty() {
             return;
         }
+        let switching = self.playing();
+        let volume = if switching { 0 } else { self.prefs.volume };
         let request = if self.mode == 1 {
             let s = &self.library.stations[self.stations[i]];
             player::request(
@@ -618,7 +695,7 @@ impl Overlay {
                 self.library.epoch_ms,
                 self.prefs.gugu,
                 self.prefs.network(),
-                self.prefs.volume,
+                volume,
                 self.prefs.quality,
             )
         } else {
@@ -627,7 +704,7 @@ impl Overlay {
                 self.message = format!("找不到文件：{}", t.path.display());
                 return;
             }
-            player::local_request(t, self.prefs.volume)
+            player::local_request(t, volume)
         };
         match player::Player::start(&library::home_dir(), request) {
             Ok(p) => {
@@ -635,25 +712,31 @@ impl Overlay {
                     self.prefs.last = self.library.stations[self.stations[i]].id.clone();
                     self.save_prefs();
                 }
-                self.player = Some(p);
                 desktop::PLAYING.store(true, std::sync::atomic::Ordering::Relaxed);
-                self.active = Some((self.mode, i));
-                self.song = "正在连接…".into();
+                if switching {
+                    self.pending = Some(Pending {
+                        player: p,
+                        mode: self.mode,
+                        index: i,
+                    });
+                    self.message = "正在切换…".into();
+                } else {
+                    self.player = Some(p);
+                    self.active = Some((self.mode, i));
+                    self.song = "正在连接…".into();
+                }
             }
             Err(e) => self.message = format!("无法启动音频：{e}"),
         }
     }
 
-    // Resolve the selected station's current track in the background so the
-    // next press of the power key starts from the cache.
-    fn warm_selected(&mut self) {
-        if self.mode != 1 {
+    // Resolve a station's current track in the background so the next play
+    // starts from the cache.
+    fn warm_station_index(&mut self, index: usize) {
+        let Some(&station_index) = self.stations.get(index) else {
             return;
-        }
+        };
         let (key, request) = {
-            let Some(&station_index) = self.stations.get(self.selected[1]) else {
-                return;
-            };
             let station = &self.library.stations[station_index];
             let Some(tracks) = station.tracks(self.prefs.source, self.prefs.mix) else {
                 return;
@@ -672,11 +755,38 @@ impl Overlay {
             );
             (key, request)
         };
-        if self.warmed.as_deref() == Some(key.as_str()) {
+        if self.warmed.contains(key.as_str()) {
             return;
         }
-        self.warmed = Some(key);
+        if self.warmed.len() > 128 {
+            self.warmed.clear();
+        }
+        self.warmed.insert(key);
         player::spawn_warm(&library::home_dir(), request);
+    }
+
+    fn warm_selected(&mut self) {
+        if self.mode != 1 {
+            return;
+        }
+        self.warm_station_index(self.selected[1]);
+    }
+
+    fn warm_neighbors(&mut self) {
+        if self.mode != 1 {
+            return;
+        }
+        let n = self.stations.len();
+        if n < 2 {
+            return;
+        }
+        let i = self.selected[1];
+        for delta in [-1isize, 1] {
+            let index = (i as isize + delta).rem_euclid(n as isize) as usize;
+            if index != i {
+                self.warm_station_index(index);
+            }
+        }
     }
 
     fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -719,6 +829,7 @@ impl Overlay {
             }
             self.moved = Instant::now();
             if self.mode != 0 && self.selected[self.mode] != before {
+                self.neighbor_warmed = false;
                 if self.playing() {
                     self.warm_pending = false;
                     self.retune_pending = true;
@@ -733,8 +844,10 @@ impl Overlay {
     fn select_mode(&mut self, mode: usize) {
         self.mode = mode;
         self.message.clear();
+        self.pending = None;
         self.retune_pending = false;
         self.warm_pending = false;
+        self.neighbor_warmed = false;
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
