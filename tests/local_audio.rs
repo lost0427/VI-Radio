@@ -24,6 +24,10 @@ fn worker_decodes_local_wav_to_completion() {
     fs::write(&path, wav).unwrap();
     let mut proc = Command::new(env!("CARGO_BIN_EXE_vi-radio-audio"))
         .env("VI_RADIO_NULL_AUDIO", "1")
+        .env(
+            "VI_RADIO_HOME",
+            std::env::temp_dir().join(format!("vi-radio-home-{}", std::process::id())),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

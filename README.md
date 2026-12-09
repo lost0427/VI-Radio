@@ -3,7 +3,7 @@ Windows desktop radio and system controls built with Rust and GPUI Kit. The cata
 
 ## Run on Windows
 
-Extract the Windows ZIP and launch `VI-Radio/vi-radio.exe`. The package includes FFmpeg and standalone yt-dlp. Its optional GuguPlayer installer is next to the executable.
+Extract the Windows ZIP and launch `VI-Radio/vi-radio.exe`. Bundled tools live in `VI-Radio/bin`; the app creates its data folder as `VI-Radio/data` on first launch. Its optional GuguPlayer installer is next to the executable.
 
 ## Build from source
 
@@ -27,7 +27,7 @@ Click the VI-Radio tray icon to show the overlay. Right-click it to show or hide
 
 ## Program files
 
-On first launch the app writes `%APPDATA%/VI-Radio/radio-library.json` and the station covers. Paths in the library are relative to that folder. The bundled YouTube single-track schedule has 838 entries across 22 music stations. Each entry carries its video ID, duration in milliseconds, title, artist and original program position. The 25 entries awaiting a matching recording are kept under each station's `pending` list. These include the five talk programs on The Wipe and WKTT. Pending entries take no time on the broadcast clock.
+On first launch the app creates `VI-Radio/data/radio-library.json` and the station covers under `VI-Radio/data/covers`. Paths in the library are relative to `data/`. Keep the app folder writable; set `VI_RADIO_HOME` to use a different location. The bundled YouTube single-track schedule has 838 entries across 22 music stations. Each entry carries its video ID, duration in milliseconds, title, artist and original program position. The 25 entries awaiting a matching recording are kept under each station's `pending` list. These include the five talk programs on The Wipe and WKTT. Pending entries take no time on the broadcast clock.
 
 Custom programs can use YouTube or Bilibili. The first cue starts at zero. An optional `mix` uses one long recording with multiple cues. The bundled catalog supplies YouTube single-track programs. Select that source and arrangement in Playback settings to browse it.
 
@@ -47,4 +47,4 @@ cargo test --locked --no-default-features
 
 These tests cover broadcast boundaries, PCM gain, update integrity and native local playback. The playback test uses FFmpeg and a dummy audio device. All seven computer tiles use Windows APIs directly. Do Not Disturb uses the Quiet Hours service. Airplane mode, energy saver and night light use internal Windows settings handlers. Energy saver controls “Always use energy saver”. Tiles show the requested state immediately and reconcile with Windows after the change. Windows policies or differences between OS builds can make a control unavailable.
 
-The catalog includes 22 supplied station logos and two station-name covers. Brand outlines are derived from [Simple Icons](https://simpleicons.org/).
+The catalog includes 22 supplied station logos and two station-name covers, embedded in the executable and copied to `data/covers` on first launch. Brand outlines are derived from [Simple Icons](https://simpleicons.org/).

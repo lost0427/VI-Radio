@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$dataDir = if ($env:VI_RADIO_HOME) { $env:VI_RADIO_HOME } else { Join-Path $env:APPDATA 'VI-Radio' }
+$dataDir = if ($env:VI_RADIO_HOME) { $env:VI_RADIO_HOME } else { Join-Path $PSScriptRoot 'data' }
 $guguDir = Join-Path $dataDir 'tools/gugu'
 $null = New-Item -ItemType Directory -Force $guguDir
 $stage = Join-Path $guguDir ("BilibiliAPI.{0}.tmp" -f $PID)
