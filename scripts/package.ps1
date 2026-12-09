@@ -31,7 +31,9 @@ try {
         $license = Join-Path (Split-Path $bin) $name
         if (Test-Path -LiteralPath $license) { Copy-Item -LiteralPath $license -Destination $bundle.FullName }
     }
-    $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest'
+    $headers = @{}
+    if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
+    $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest' -Headers $headers
     $asset = $release.assets | Where-Object name -eq 'yt-dlp.exe'
     if ($asset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing yt-dlp release digest' }
     $resolver = Join-Path $bundle.FullName 'yt-dlp.exe'
