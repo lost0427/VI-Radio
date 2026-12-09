@@ -128,8 +128,9 @@ fn update(p: &Prefs, i: usize, manual: bool, network: &Network) -> io::Result<St
         .as_str()
         .and_then(|s| s.strip_prefix("sha256:"))
         .ok_or_else(|| fail("发行版缺少 SHA-256 摘要"))?;
+    let exe = std::env::current_exe()?;
     let path = if i == 0 {
-        std::env::current_exe()?.with_extension("exe.next")
+        exe.with_extension("exe.next")
     } else {
         tools.join(name)
     };
@@ -141,13 +142,35 @@ fn update(p: &Prefs, i: usize, manual: bool, network: &Network) -> io::Result<St
         verified(&path, &fetch(&mirror(url), network)?, hash)?;
     }
     if i == 0 {
-        let exe = std::env::current_exe()?;
-        let helper = exe.with_extension("updater.exe");
-        fs::copy(&exe, &helper)?;
-        hidden(helper)
+        // The slim audio helper ships beside the app and must be updated too.
+        let mut helper_hash = String::new();
+        if let Some(asset) = release["assets"]
+            .as_array()
+            .and_then(|a| a.iter().find(|a| a["name"] == "vi-radio-audio.exe"))
+        {
+            if let Some((digest, url)) = asset["digest"]
+                .as_str()
+                .and_then(|s| s.strip_prefix("sha256:"))
+                .zip(asset["browser_download_url"].as_str())
+            {
+                let staged = exe
+                    .with_file_name("vi-radio-audio.exe")
+                    .with_extension("exe.next");
+                let ready = fs::read(&staged)
+                    .is_ok_and(|b| format!("{:x}", Sha256::digest(b)) == digest);
+                if !ready {
+                    verified(&staged, &fetch(&mirror(url), network)?, digest)?;
+                }
+                helper_hash = digest.to_string();
+            }
+        }
+        let updater = exe.with_extension("updater.exe");
+        fs::copy(&exe, &updater)?;
+        hidden(updater)
             .arg("--apply-update")
             .arg(std::process::id().to_string())
             .arg(hash)
+            .arg(&helper_hash)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -156,7 +179,7 @@ fn update(p: &Prefs, i: usize, manual: bool, network: &Network) -> io::Result<St
     Ok(format!("{name} {tag} 已下载"))
 }
 
-pub fn apply_update(pid: u32, digest: &str) -> io::Result<()> {
+pub fn apply_update(pid: u32, digest: &str, helper_digest: Option<&str>) -> io::Result<()> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
         System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
@@ -185,7 +208,24 @@ pub fn apply_update(pid: u32, digest: &str) -> io::Result<()> {
     if format!("{:x}", Sha256::digest(fs::read(&staged)?)) != digest {
         return Err(fail("更新文件摘要不匹配"));
     }
-    fs::rename(staged, exe)
+    let helper_update = helper_digest.filter(|d| !d.is_empty()).and_then(|digest| {
+        let helper_exe = helper.with_file_name("vi-radio-audio.exe");
+        let helper_staged = helper_exe.with_extension("exe.next");
+        let bytes = fs::read(&helper_staged).ok()?;
+        (format!("{:x}", Sha256::digest(&bytes)) == digest)
+            .then_some((helper_staged, helper_exe))
+    });
+    fs::rename(staged, exe)?;
+    if let Some((from, to)) = helper_update {
+        // The helper may still be exiting; retry briefly before giving up.
+        for _ in 0..10 {
+            if fs::rename(&from, &to).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    Ok(())
 }
 
 pub fn check(p: &Prefs, manual: bool) -> String {

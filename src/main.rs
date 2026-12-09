@@ -1390,11 +1390,15 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("--apply-update") {
         let mut args = std::env::args().skip(2);
-        let success = args
-            .next()
-            .and_then(|s| s.parse().ok())
-            .zip(args.next())
-            .is_some_and(|(pid, digest)| vi_radio::updates::apply_update(pid, &digest).is_ok());
+        let pid = args.next().and_then(|s| s.parse::<u32>().ok());
+        let digest = args.next();
+        let helper = args.next();
+        let success = match (pid, digest) {
+            (Some(pid), Some(digest)) => {
+                vi_radio::updates::apply_update(pid, &digest, helper.as_deref()).is_ok()
+            }
+            _ => false,
+        };
         std::process::exit(if success { 0 } else { 1 });
     }
     let _instance = match tray::acquire_instance() {
