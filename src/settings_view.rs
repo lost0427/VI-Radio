@@ -89,8 +89,8 @@ impl Overlay {
         if !st.detail {
             let count = GROUPS.len() + 1;
             match action {
-                Some(1 | 3) => self.group((g + count - 1) % count, false),
-                Some(2 | 4) => self.group((g + 1) % count, false),
+                Some(1 | 3 | 9) => self.group((g + count - 1) % count, false),
+                Some(2 | 4 | 10) => self.group((g + 1) % count, false),
                 Some(5) if !e.is_held => self.open_menu_item(g, w, cx),
                 Some(6) => self.settings = None,
                 _ => {}
@@ -98,18 +98,20 @@ impl Overlay {
             return;
         }
         let n = self.prefs.rows(g).len();
+        // Value rows adjust with left/right; text fields and one-shot actions
+        // use left/right to page between groups instead.
+        let adjustable =
+            !matches!((g, r), (1, _) | (2, 6) | (4, 1 | 3..=5) | (5, 3 | 4));
         match action {
             Some(1) => st.row = (r + n - 1) % n,
             Some(2) => st.row = (r + 1) % n,
-            Some(9) => self.group((g + 5) % 6, true),
-            Some(10) => self.group((g + 1) % 6, true),
+            Some(3) if adjustable => self.change(-1, false, w, cx),
+            Some(4) if adjustable => self.change(1, false, w, cx),
+            Some(3 | 9) => self.group((g + 5) % 6, true),
+            Some(4 | 10) => self.group((g + 1) % 6, true),
             Some(6) => self.group(g, false),
-            Some(3 | 4 | 5 | 8) if !e.is_held || matches!(action, Some(3 | 4)) => self.change(
-                if action == Some(3) { -1 } else { 1 },
-                action == Some(8),
-                w,
-                cx,
-            ),
+            Some(5) if !e.is_held => self.change(1, false, w, cx),
+            Some(8) if !e.is_held => self.change(1, true, w, cx),
             _ => {}
         }
     }
@@ -586,25 +588,37 @@ impl Overlay {
                     .child(*label)
                     .child(
                         div()
+                            .w(px(360. * s))
                             .flex()
                             .items_center()
-                            .gap(px(20. * s))
-                            .max_w(relative(0.68))
+                            .justify_end()
+                            .gap(px(12. * s))
                             .when_some(level, |d, fraction| {
-                                d.child(adjust("‹", -1)).child(
-                                    div()
-                                        .w(px(175. * s))
-                                        .h(px(11. * s))
-                                        .border_1()
-                                        .border_color(rgb(0x392c3c))
-                                        .bg(rgb(0x675469))
-                                        .child(
-                                            div().h_full().w(relative(fraction)).bg(rgb(0xec88aa)),
+                                d.child(adjust("‹", -1))
+                                    .child(
+                                        div()
+                                            .w(px(175. * s))
+                                            .h(px(11. * s))
+                                            .border_1()
+                                            .border_color(rgb(0x392c3c))
+                                            .bg(rgb(0x675469))
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(relative(fraction))
+                                                    .bg(rgb(0xec88aa)),
+                                            ),
+                                    )
+                                    .child(
+                                        div().w(px(86. * s)).flex().justify_end().child(
+                                            div().truncate().child(displayed.clone()),
                                         ),
-                                )
+                                    )
+                                    .child(adjust("›", 1))
                             })
-                            .child(div().truncate().child(displayed))
-                            .when(level.is_some(), |d| d.child(adjust("›", 1))),
+                            .when(level.is_none(), |d| {
+                                d.child(div().truncate().child(displayed.clone()))
+                            }),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
